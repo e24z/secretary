@@ -22,7 +22,7 @@ export async function ofRun(ctx: MutationCtx, run: Doc<"runs">, from: number, sp
 /** What a research session used. */
 export async function ofSession(ctx: MutationCtx, s: Doc<"research">) {
   const seconds = (Date.now() - s._creationTime) / 1000;
-  await ctx.db.insert("costs", { trigger: "research", what: "model", ...s.tokens, usd: s.costUsd });
+  await ctx.db.insert("costs", { trigger: "research", what: "model", model: s.model, ...s.tokens, usd: s.costUsd });
   await ctx.db.insert("costs", { trigger: "research", what: "box", seconds, usd: boxUsd(seconds) });
 }
 

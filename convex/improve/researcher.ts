@@ -1,8 +1,10 @@
 // What a research session may see and do, over HTTP at <site>/research/<path>. Its box holds CORE_URL (that
 // address) and CORE_TOKEN (its session's own; it stops working when the session ends), and nothing here ever shows it a
 // held-out form, observation or run, or anything of an applicant's.
+//   GET  incidents                  the board: every open incident, how urgent, whether it is free, and who is on it
+//   POST claim {incident, why}      take a free one for this session, which works on that one alone; why goes on its issue
 //   GET  status                     the time, the session (its incident, spend and limits), what the day's limit leaves, the current version
-//   GET  events?since=<ms>          runs and evaluations that ended since, and others' posts
+//   GET  events?since=<ms>          runs and evaluations that ended since, and what the core and other sessions posted
 //   GET  data/<name>.json           forms, runs, observations, evaluations, sessions, thread
 //   GET  data/runs/<id>/[<file>]    a run's files: log.jsonl, video.mp4, network.json, result.json, out/...
 //   GET  data/sessions/<id>/[<file>]  a session's files: log.jsonl, video.mp4, network.json, conversation.jsonl
@@ -14,16 +16,18 @@
 //   POST try {ref, kind, formId}    run a commit it pushed once, as a survey or a fill (with test data), on a visible
 //                                   form; never scored
 //   POST evaluate {pr, forms, repeats, note}   evaluate a pull request's head against the base: a screen on `forms` (1-5
-//                                   visible; the incident's form is always one), then, if not worse, every open visible
-//                                   form plus held-out forms; the fix rule decides (improve/keep.ts). Refused if it changes
+//                                   visible; the incident's form is always one), then, if not worse, the exam:
+//                                   the core's choice of open forms, some held out; the fix rule decides (improve/keep.ts). Refused if it changes
 //                                   anything outside workspace/, adds applicant data, or does not contain the base. The
-//                                   verdict goes on the pull request; kept = labelled `kept`
+//                                   verdict goes on the pull request; kept = labelled `kept`, and GitHub lets it merge
 //   POST spend {costUsd, tokens}    what pi says the session has spent so far
-//   POST forms {url}  forms/close {formId, reason}  post {text}  report {text}  stop {summary}
+//   POST post {text}                tell the other sessions something; signed with this one
+//   POST forms {url}  forms/close {formId, reason}  report {text}  stop {summary}
 // A file is answered with its address in Convex's storage: curl needs -L.
 import type { Id } from "../_generated/dataModel";
 import { api, internal } from "../_generated/api";
 import { httpAction } from "../shared/functions";
+import { nameOf } from "../shared/lib";
 import { BASE, comment, commit, github, leaks, refusal, REPO, researcherToken } from "../shared/repo";
 
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value, null, 1), { status, headers: { "content-type": "application/json" } });
@@ -42,7 +46,8 @@ export const handle = httpAction(async (ctx, req) => {
   try {
     if (req.method === "GET") {
       if (path === "status") return json({ ...(await ctx.runQuery(internal.improve.lab.view, {})).status, session });
-      if (path === "events") return json({ now: Date.now(), ...(await ctx.runQuery(internal.improve.lab.events, { since: Number(url.searchParams.get("since") ?? 0) })) });
+      if (path === "events") return json({ now: Date.now(), ...(await ctx.runQuery(internal.improve.lab.events, { since: Number(url.searchParams.get("since") ?? 0), session: session.id })) });
+      if (path === "incidents") return json(await ctx.runQuery(internal.improve.research.board, {}));
       if (path === "github-token") return new Response(await researcherToken());
       if (path === "issue") {
         if (!session.issue) return no("this session's incident has no issue yet", 404);
@@ -64,6 +69,16 @@ export const handle = httpAction(async (ctx, req) => {
       return no("no such address", 404);
     }
     const args = await req.json();
+    if (path === "claim") {
+      const why = String(args.why ?? "").trim().slice(0, 1000);
+      if (!why) return no("say why you chose it");
+      if (leaks(why, await applicantValues()).length) return no("refused: the reason holds applicant data, or says where they are applying");
+      await ctx.runMutation(internal.improve.research.claim, { id: session.id, incident: String(args.incident), why });
+      const claimed = (await ctx.runQuery(internal.improve.research.byToken, { token }))!;
+      if (claimed.issue) await comment(claimed.issue, `**${nameOf(session.id)}**, a research session, is working on this: ${why}`).catch((e) => console.error(`saying so on the issue: ${e}`)); // it has it all the same
+      return json(claimed);
+    }
+    if (!session.incident && ["evaluate", "issue/comment", "issue/title"].includes(path)) return no("claim an incident first");
     if (path === "try") {
       const { sha: version } = await commit(String(args.ref));
       const why = await refusal(version, await applicantValues(), false);
@@ -85,15 +100,15 @@ export const handle = httpAction(async (ctx, req) => {
       if (why) { await comment(pr.number, `Secretary refused to evaluate ${candidate.slice(0, 10)}: ${why}.`); return no(`refused: ${why}`); }
       const forms = args.forms ?? [];
       const evaluationId = await ctx.runMutation(internal.improve.evaluations.requestEvaluation, { candidate, pr: pr.number, note: String(args.note ?? pr.title),
-        forms, repeats: Number(args.repeats ?? 2), incidentId: session.incident });
-      await comment(pr.number, `Secretary evaluation ${evaluationId} started for ${candidate.slice(0, 10)} against ${BASE}: a screen on ${forms.length} form(s), then, if not worse, the full stage. The verdict will be posted here.`);
+        forms, repeats: Number(args.repeats ?? 2), incidentId: session.incident! });
+      await comment(pr.number, `Secretary evaluation ${evaluationId} started for ${candidate.slice(0, 10)} against ${BASE}: a screen on ${forms.length} form(s), then, if not worse, the exam. The verdict will be posted here.`);
       return json({ candidate, evaluationId, url: pr.html_url });
     }
     if (path === "issue/comment") {
       if (!session.issue) return no("this session's incident has no issue yet", 404);
       const text = String(args.text ?? "").slice(0, 20_000);
       if (leaks(text, await applicantValues()).length) return no("refused: the comment holds applicant data, or says where they are applying");
-      await comment(session.issue, `**Research session ${session.id}:**\n\n${text}`);
+      await comment(session.issue, `**${nameOf(session.id)}:**\n\n${text}`);
       return json("commented");
     }
     if (path === "issue/title") {
@@ -112,8 +127,8 @@ export const handle = httpAction(async (ctx, req) => {
       await ctx.runMutation(internal.improve.research.spent, { id: session.id, costUsd, tokens: { input, cached, output } });
       return json("noted");
     }
-    if (path === "post") { await ctx.runMutation(internal.improve.lab.say, { text: String(args.text) }); return json("posted"); }
-    if (path === "report") { await ctx.runMutation(internal.improve.lab.reportProblem, { text: String(args.text) }); return json("reported to the owner"); }
+    if (path === "post") { await ctx.runMutation(internal.improve.lab.say, { text: String(args.text), session: session.id }); return json("posted"); }
+    if (path === "report") { await ctx.runMutation(internal.improve.lab.reportProblem, { text: String(args.text), session: session.id }); return json("reported to the owner"); }
     // An evaluation it asked for carries on without it; its verdict goes on the pull request.
     if (path === "stop") { await ctx.runMutation(internal.improve.research.stop, { id: session.id, summary: String(args.summary ?? "") }); return json("stopped"); }
     return no("no such address", 404);

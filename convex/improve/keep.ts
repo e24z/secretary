@@ -9,17 +9,17 @@
 // assignments whose sum is at least the observed sum (and of "worse", at most). Above 20 nonzero forms the 2^n
 // assignments are sampled (200,000, seeded). If p(better) <= ALPHA the candidate is better; if p(worse) <= ALPHA it is
 // worse; otherwise the level is a tie and the next level decides. With ALPHA = 0.05 a candidate needs at least 5
-// forms that differ, all in its favour, to be better: that is why the full stage runs on every open visible form.
+// forms that differ, all in its favour, to be better: the exam (evaluations.ts) has room for them.
 //
 // The candidate is kept only if, on the visible forms, it is better; on the held-out forms it is not worse by the same
 // test; and on both it leaves no more broken readers, unobserved controls or unprepared required questions (per
 // repeat, averaged).
 //
-// The fix rule (keepFix), for an evaluation a research session asked for on an incident: one form applicants are
-// waiting on, which the core chose, not the researcher. A statistical test cannot fit one form, so the rule is exact:
+// The fix rule (keepFix), for an evaluation a research session asked for on an incident: one form that failed, which the
+// session chose among those the core recorded. A statistical test cannot fit one form, so the rule is exact:
 // on that form the candidate passes every repeat (at least FIX_REPEATS) where the current version does not, and its
 // fills there leave nothing the core's checker sees unanswered (no unobserved controls, broken readers or unprepared
-// required questions); on every other form, visible or held out, a form the current version passed on every repeat
+// required questions); on every other form of the exam, visible or held out, a form the current version passed on every repeat
 // the candidate passes on every repeat too (a form the current version only sometimes passes is set aside as flaky);
 // and the guards above hold on both parts.
 //

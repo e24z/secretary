@@ -183,9 +183,9 @@ export default defineSchema({
     .index("by_form", ["formId", "status"])
     .index("by_status", ["status"]),
 
-  // A research session: one short-lived researcher on one incident (improve/research.ts), in a box of its own (src/session.ts).
+  // A research session: one short-lived researcher (improve/research.ts), in a box of its own (src/session.ts).
   research: defineTable({
-    incidentId: v.id("incidents"),
+    incidentId: v.optional(v.id("incidents")), // the one it claimed; missing until it does
     status: v.union(v.literal("running"), v.literal("ended")),
     heartbeat: v.number(),
     endedAt: v.optional(v.number()),
@@ -193,6 +193,10 @@ export default defineSchema({
     costUsd: v.number(),
     tokens: v.object({ input: v.number(), cached: v.number(), output: v.number() }),
     files: v.optional(files),
+    // What it ran on, as its box found it in the clone: the commit it started from, and that commit's workspace/config.json.
+    version: v.optional(v.string()),
+    model: v.optional(v.string()),
+    reasoning: v.optional(v.string()),
     // Sessions before 22 December have none of these:
     secret: v.optional(v.string()),
     limitUsd: v.optional(v.number()),
@@ -209,7 +213,7 @@ export default defineSchema({
     note: v.string(),
     incidentId: v.optional(v.id("incidents")), // asked for by a session on this incident: the fix rule decides (improve/keep.ts)
     status: v.union(v.literal("queued"), v.literal("running"), v.literal("done"), v.literal("void")),
-    // "screen" is the researcher's few forms; "full" is every open visible form, and the held-out forms of their systems.
+    // "screen" is the researcher's few forms; "full" is the exam: a fixed number of the open forms, some held out.
     stage: v.optional(evaluationStage),
     forms: v.array(v.id("forms")), // this stage's
     repeats: v.number(),

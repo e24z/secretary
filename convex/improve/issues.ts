@@ -1,4 +1,4 @@
-// Each incident (incidents.ts) as an issue on GitHub, kept in step once a minute, as the owner;
+// Each incident (incidents.ts) as an issue on GitHub, kept in step once a minute;
 // and, on the same beat, what the base branch is now. Verdicts on pull requests are said here too.
 //
 // The repository may be public. A form found for practice is named, with its address and what the survey reported. A form the
@@ -10,7 +10,7 @@ import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import { internalAction, type ActionCtx } from "../shared/functions";
 import { sharedSystem } from "../shared/forms";
-import { BASE, comment, commit, github, REPO } from "../shared/repo";
+import { BASE, changesResearcher, comment, commit, github, onGitHub, REPO, setExam } from "../shared/repo";
 
 export interface IssueFacts {
   id: string; kind?: "survey" | "fill"; status: "open" | "rereading" | "closed"; url: string; system: string; version: string; problem: string;
@@ -45,10 +45,17 @@ export function issueBody(i: IssueFacts) {
   ].join("\n");
 }
 
-/** On the pull request: the verdict, and the label `kept` if it passed. The owner merges. */
+/** On the pull request: what the evaluation says and, once it is decided (`kept`), the status that lets GitHub merge it or not, and
+ * the label `kept`. A kept change to the researcher itself waits for the owner: the exam says nothing about it. */
 export const verdict = internalAction({
-  args: { pr: v.number(), text: v.string(), kept: v.boolean() },
-  handler: async (_, { pr, text, kept }) => {
+  args: { pr: v.number(), sha: v.string(), text: v.string(), kept: v.optional(v.boolean()) },
+  handler: async (_, { pr, sha, text, kept }) => {
+    if (kept !== undefined) try {
+      const owners = kept && await changesResearcher(sha);
+      await setExam(sha, owners ? "pending" : kept ? "success" : "failure", owners ? "Passed. It changes the researcher itself, so the owner merges it"
+        : kept ? "Passed: fixes its form and breaks no other" : "Not kept: the reasons are on the pull request");
+      if (owners) text += "\n\nIt changes the researcher itself, which the exam does not test, so the owner decides whether to merge it.";
+    } catch (e) { text += `\n\nSetting its status failed, so GitHub will not merge it: ${(e as Error).message}`; }
     if (kept) await github(`/repos/${REPO}/issues/${pr}/labels`, { body: { labels: ["kept"] } }).catch((e) => { text += `\n\nLabelling it failed: ${e.message}`; });
     await comment(pr, text);
   },
@@ -57,13 +64,13 @@ export const verdict = internalAction({
 export const sync = internalAction({
   args: {},
   handler: async (ctx) => {
-    if (!process.env.GITHUB_TOKEN || !process.env.SECRETARY_IMAGE) return; // off (shared/lib.ts): a copy that is not in use leaves GitHub alone
+    if (!onGitHub() || !process.env.SECRETARY_IMAGE) return; // off (shared/lib.ts): a copy that is not in use leaves GitHub alone
     await readBase(ctx);
     await syncIssues(ctx);
   },
 });
 
-/** The base branch as GitHub has it now, and the fill fixes that are part of it since the owner merged them. */
+/** The base branch as GitHub has it now, and the fill fixes that are part of it since they were merged. */
 async function readBase(ctx: ActionCtx) {
   const base = await commit(BASE);
   await ctx.runMutation(internal.improve.lab.setBase, { sha: base.sha }); // does nothing when it has not moved

@@ -7,7 +7,7 @@ never submits.
 
 What makes it different is what happens when a form defeats it. **Secretary works on its own code.** A failure opens an
 incident, a research agent investigates it in its own sandbox and opens a pull request, and the change is tested against the
-current version on real forms, some of which the agent is never shown. A person decides whether to merge.
+current version on real forms, some of which the agent is never shown. If it passes, the agent merges it.
 
 > **Status:** a personal project in active development. There is no hosted version: you run your own copy, for yourself.
 > It is early. Its parts have been tested, but no whole application has yet gone through someone's own agent, from picking a job to
@@ -56,24 +56,28 @@ You can also say you applied, or have the form read again, at almost any point.
 ```mermaid
 flowchart LR
   A[A form fails] --> B[Incident<br/>and GitHub issue]
-  B --> C[Research agent<br/>one sandbox, a spending limit]
+  B --> C[A research agent claims it<br/>one sandbox, a spending limit]
   C --> D[Pull request]
   D --> E[Evaluation<br/>old and new, side by side]
   E -->|not better| C
-  E -->|kept| F[A person merges]
+  E -->|kept| F[The agent merges]
 ```
 
+- **Agents choose their own work.** Several can run at once. Each sees every open incident and who is on what, claims one, and tells
+  the others what it finds.
 - **The agent can change only `workspace/`**: the prompts, skills and code that read and fill forms, and its own program. It
   can read the core, which runs, checks and scores it, but not change it.
 - **Both versions run on the same forms, at the same time, with the same invented applicant**, several times each.
 - **About one form in five is held out.** The agent never sees those forms or their runs, only a single score.
+- **The test stays the same size** as the number of known forms grows: ten forms, chosen by the core and different for each incident.
 - **The rule is fixed code**, in [`convex/improve/keep.ts`](convex/improve/keep.ts). A fix must pass every repeat on the form that
-  failed and break nothing that used to pass.
+  failed and break nothing in the test that used to pass. GitHub lets the agent merge only what passed; a change to the research agent
+  itself waits for a person.
 
 What it has learned so far is in `workspace/`: the Greenhouse and Ashby code there was written by the agent.
 
 The first fix to go all the way through was for Greenhouse's city field and file uploads. The evaluation rejected two of the
-agent's attempts. The third passed, and was merged.
+agent's attempts. The third passed, and a person merged it, as was the rule then. Agents merging their own work is new and untried.
 
 ## Design choices
 

@@ -54,6 +54,9 @@ async function main() {
   }, 30_000);
   try {
     await clone();
+    const { model, reasoning } = JSON.parse(await readFile(join(CLONE, "workspace", "config.json"), "utf8")).research;
+    const version = spawnSync("git", ["-C", CLONE, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+    await convex.mutation(api.improve.research.runsOn, { ...session, version, model, reasoning });
     child = asAgent(join(CLONE, "workspace", "research.ts"), CLONE, { ...git, HOME, CDP_URL: process.env.CDP_URL!, GH_PROMPT_DISABLED: "1",
       PATH: `${BIN}:${process.env.PATH}`, PI_CODING_AGENT_SESSION_DIR: CONVERSATION });
     child.stdout!.pipe(log, { end: false });

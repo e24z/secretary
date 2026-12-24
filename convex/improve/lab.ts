@@ -4,7 +4,7 @@
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, type QueryCtx } from "../shared/functions";
 import type { Doc, Id } from "../_generated/dataModel";
-import { currentVersion, post, queueRun, report } from "../shared/lib";
+import { currentVersion, nameOf, post, queueRun, report, researcher } from "../shared/lib";
 import { listingClosed, reread } from "./incidents";
 import { researchLeft, researchOn } from "../shared/costs";
 import { formFor, givesAway } from "../shared/forms";
@@ -64,7 +64,7 @@ export const view = internalQuery({
       runs: (await ctx.db.query("runs").collect()).filter(researcherSees).map(visibleRun),
       observations: (await ctx.db.query("observations").collect()).filter((o) => open.has(o.formId)),
       evaluations: (await ctx.db.query("evaluations").collect()).map((e) => visibleEvaluation(e, open)),
-      sessions: (await ctx.db.query("research").collect()).map((s) => ({ id: s._id, incident: s.incidentId, at: s._creationTime, endedAt: s.endedAt, costUsd: s.costUsd, outcome: s.outcome, files: (s.files ?? []).map((f) => f.name) })),
+      sessions: (await ctx.db.query("research").collect()).map((s) => ({ id: s._id, name: nameOf(s._id), incident: s.incidentId, version: s.version, model: s.model, reasoning: s.reasoning, at: s._creationTime, endedAt: s.endedAt, costUsd: s.costUsd, outcome: s.outcome, files: (s.files ?? []).map((f) => f.name) })),
       thread: (await ctx.db.query("thread").collect()).map((m) => ({ at: m._creationTime, author: m.author, text: m.text })),
     };
   },
@@ -81,8 +81,8 @@ export const runFiles = internalQuery({
 
 /** What happened since a time, to wake the researcher: visible runs ended, evaluations ended, others' posts. */
 export const events = internalQuery({
-  args: { since: v.number() },
-  handler: async (ctx, { since }) => {
+  args: { since: v.number(), session: v.id("research") },
+  handler: async (ctx, { since, session }) => {
     const out: { at: number; text: string }[] = [];
     for (const r of await ctx.db.query("runs").withIndex("by_ended_at", (q) => q.gt("endedAt", since)).collect())
       if (researcherSees(r)) {
@@ -94,7 +94,7 @@ export const events = internalQuery({
     for (const e of await ctx.db.query("evaluations").withIndex("by_ended_at", (q) => q.gt("endedAt", since)).collect())
       out.push({ at: e.endedAt!, text: `evaluation ${e._id} ${e.status}: ${e.verdict?.kept ? "KEPT" : "not kept"}. ${e.verdict?.reasons.join("; ") ?? ""}` });
     for (const m of await ctx.db.query("thread").withIndex("by_creation_time", (q) => q.gt("_creationTime", since)).collect())
-      if (m.author !== "researcher") out.push({ at: m._creationTime, text: `${m.author}: ${m.text}` });
+      if (m.author !== researcher(session)) out.push({ at: m._creationTime, text: `${m.author}: ${m.text}` });
     return { events: out.sort((a, b) => a.at - b.at) };
   },
 });
@@ -102,14 +102,14 @@ export const events = internalQuery({
 // ---- What the researcher may do. ----
 
 export const say = internalMutation({
-  args: { text: v.string() },
-  handler: async (ctx, { text }) => { await post(ctx, "researcher", text); },
+  args: { text: v.string(), session: v.id("research") },
+  handler: async (ctx, { text, session }) => { await post(ctx, researcher(session), text); },
 });
 
 /** A problem in the sealed core, for the owner: the way the core gets fixed. */
 export const reportProblem = internalMutation({
-  args: { text: v.string() },
-  handler: async (ctx, { text }) => { await report(ctx, "researcher", text); },
+  args: { text: v.string(), session: v.id("research") },
+  handler: async (ctx, { text, session }) => { await report(ctx, researcher(session), text); },
 });
 
 export const addForm = internalMutation({
