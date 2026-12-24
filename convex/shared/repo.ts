@@ -1,9 +1,10 @@
 // The repository on GitHub, as the core reads and writes it: over GitHub's own API, nothing checked out.
 //
 // A version of the researcher's side is a commit, and the current version is the base branch: applicants' surveys and
-// fills run from it. The researcher branches, pushes and opens pull requests itself, in its own box, as the owner's
-// own GitHub App (RESEARCHER_APP_ID); GitHub's rules keep the app off the base branch. The core comments and labels as the owner
-// (GITHUB_TOKEN), and never merges: the owner does.
+// fills run from it. Where there is research, everything is done as the owner's own GitHub App (RESEARCHER_APP_ID),
+// with two kinds of token. The researcher's, in its box, can branch, push, open pull requests and merge them. The core's can
+// comment, label and set one status (EXAM), without which GitHub's rules let nothing of the researcher's be merged; the
+// researcher's token cannot set it. A copy without the app uses the owner's GITHUB_TOKEN instead.
 import { importPKCS8, SignJWT } from "jose";
 
 /** The owner's copy on GitHub, owner/name. */
@@ -14,11 +15,14 @@ const WRITABLE = "workspace/";
 
 const API = () => process.env.GITHUB_API ?? "https://api.github.com";
 
-/** One call to GitHub's API, as the owner unless given another authorization. */
+/** Whether this copy can reach GitHub at all. */
+export const onGitHub = () => Boolean(process.env.RESEARCHER_APP_KEY || process.env.GITHUB_TOKEN);
+
+/** One call to GitHub's API, as the core unless given another authorization. */
 export async function github<T>(path: string, o: { method?: string; body?: object; authorization?: string } = {}): Promise<T> {
   if (!REPO) throw new Error("Set REPO to your copy of this repository, owner/name");
   const res = await fetch(`${API()}${path}`, { method: o.method ?? (o.body ? "POST" : "GET"), body: o.body && JSON.stringify(o.body),
-    headers: { authorization: o.authorization ?? `Bearer ${process.env.GITHUB_TOKEN}`, accept: "application/vnd.github+json", "user-agent": "secretary" } });
+    headers: { authorization: o.authorization ?? await asCore(), accept: "application/vnd.github+json", "user-agent": "secretary" } });
   if (!res.ok) throw new Error(`GitHub ${res.status} on ${path}: ${(await res.text()).slice(0, 300)}`);
   return res.status === 204 ? (undefined as T) : res.json();
 }
@@ -58,16 +62,44 @@ export async function refusal(sha: string, applicantValues: string[], candidate:
   return leaks(added, applicantValues).length ? "it adds applicant data, or says where they are applying, and the repository may be public" : null;
 }
 
+/** The status GitHub's rule on the base branch asks for. The researcher's token has no permission to set it. */
+export const EXAM = "secretary/exam";
+export const setExam = (sha: string, state: "success" | "failure" | "pending", description: string) =>
+  github(`/repos/${REPO}/statuses/${sha}`, { body: { state, context: EXAM, description: description.slice(0, 140) } });
+
+const CONFIG = "workspace/config.json";
+/** Whether a candidate changes the researcher itself, which no exam tests: its program with its brief, or its model and effort. */
+export async function changesResearcher(sha: string): Promise<boolean> {
+  const { files = [] } = await github<Compared>(`/repos/${REPO}/compare/${BASE}...${sha}?per_page=100`);
+  const names = files.flatMap((f) => [f.filename, f.previous_filename ?? f.filename]);
+  if (names.some((f) => /^workspace\/research\b/.test(f))) return true;
+  if (!names.includes(CONFIG)) return false;
+  const research = async (ref: string) => {
+    const { content } = await github<{ content: string }>(`/repos/${REPO}/contents/${CONFIG}?ref=${ref}`);
+    return JSON.stringify(JSON.parse(atob(content.replace(/\s/g, ""))).research);
+  };
+  return await research(BASE) !== await research(sha);
+}
+
 export const comment = (n: number, body: string) => github(`/repos/${REPO}/issues/${n}/comments`, { body: { body } });
 
-/**
- * A 1-hour token for the researcher's app, for this repository alone. The researcher's git and gh ask for one each time
- * they need it. RESEARCHER_APP_KEY is the app's private key as PKCS#8 (openssl pkcs8 -topk8 -nocrypt -in app.pem).
- */
-export async function researcherToken(): Promise<string> {
+/** A 1-hour token of the app's, for this repository alone and with no more than these permissions. RESEARCHER_APP_KEY is the
+ * app's private key as PKCS#8 (openssl pkcs8 -topk8 -nocrypt -in app.pem). */
+async function appToken(permissions: Record<string, "read" | "write">): Promise<string> {
   const { token } = await github<{ token: string }>(`/app/installations/${process.env.RESEARCHER_INSTALLATION_ID}/access_tokens`,
-    { authorization: await asApp(), body: { repositories: [REPO.split("/")[1]] } });
+    { authorization: await asApp(), body: { repositories: [REPO.split("/")[1]], permissions } });
   return token;
+}
+
+/** The researcher's: its git and gh ask for one each time they need it. It can read statuses, not set them. */
+export const researcherToken = () => appToken({ contents: "write", pull_requests: "write", issues: "read", statuses: "read" });
+
+let mine: { token: string; until: number } | undefined; // kept while this Convex process lives, so a sync does not ask for one per call
+async function asCore() {
+  if (!process.env.RESEARCHER_APP_KEY) return `Bearer ${process.env.GITHUB_TOKEN}`;
+  if (!mine || mine.until < Date.now())
+    mine = { token: await appToken({ contents: "read", pull_requests: "write", issues: "write", statuses: "write" }), until: Date.now() + 50 * 60_000 };
+  return `Bearer ${mine.token}`;
 }
 
 /** The name GitHub gives what the app does, for the researcher's commits. */
@@ -82,7 +114,7 @@ async function asApp() {
 
 /** The repository at a commit, as GitHub's gzipped tar: everything under one folder named after the commit. */
 export async function tarball(sha: string): Promise<Uint8Array> {
-  const res = await fetch(`${API()}/repos/${REPO}/tarball/${sha}`, { headers: { authorization: `Bearer ${process.env.GITHUB_TOKEN}`, "user-agent": "secretary" } });
+  const res = await fetch(`${API()}/repos/${REPO}/tarball/${sha}`, { headers: { authorization: await asCore(), "user-agent": "secretary" } });
   if (!res.ok) throw new Error(`GitHub ${res.status} for the files of ${sha}`);
   return new Uint8Array(await res.arrayBuffer());
 }

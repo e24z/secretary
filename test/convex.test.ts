@@ -10,6 +10,8 @@ import type { Id } from "../convex/_generated/dataModel";
 import { questions } from "./fixtures/form";
 import { systemOf } from "../convex/shared/forms";
 import { start as startSession } from "../convex/improve/research";
+import { examForms } from "../convex/improve/evaluations";
+import { nameOf } from "../convex/shared/lib";
 
 const modules = import.meta.glob("../convex/**/*.*s");
 const result = (pass: 0 | 1, matched: number) => ({ pass, matched, outsideEdits: 0, brokenReaders: 0, unpreparedRequired: 0, unobservedControls: 0, statuses: {} });
@@ -41,6 +43,14 @@ async function claim(t: T, id: Id<"runs">) {
 const queued = (t: T) => t.run(async (ctx) => (await ctx.db.query("runs").collect()).filter((r: any) => r.status === "queued").map((r) => ({ id: r._id, kind: r.kind })));
 /** Start a session if there is room and an incident ready; it has no box here. */
 const start = (t: T, max = 1) => t.run((ctx) => startSession(ctx as any, max));
+/** A session that only listens. */
+const anySession = (t: T) => t.run((ctx) => ctx.db.insert("research", { status: "running", heartbeat: 0, costUsd: 0, tokens: { input: 0, cached: 0, output: 0 } }));
+/** Start one, and have it claim an incident. */
+async function startOn(t: T, incident: string, max = 1) {
+  const s = (await start(t, max))!;
+  await t.mutation(internal.improve.research.claim, { id: s.id, incident, why: "it is urgent" });
+  return s;
+}
 /** What a running session sees of itself. */
 const seen = async (t: T, s: { id: Id<"research">; secret: string }) => (await t.query(internal.improve.research.byToken, { token: `${s.id}.${s.secret}` }))!;
 async function runOne(t: T, kind: string) {
@@ -133,7 +143,7 @@ describe("applicant flow", () => {
     expect(seen).toContain(survey.id);
     expect(seen).not.toContain(fill.id);
     await expect(t.query(internal.improve.lab.runFiles, { runId: fill.id })).rejects.toThrow(/no such run/);
-    expect((await t.query(internal.improve.lab.events, { since: 0 })).events.map((e: { text: string }) => e.text).join("\n")).not.toContain(fill.id);
+    expect((await t.query(internal.improve.lab.events, { since: 0, session: await anySession(t) })).events.map((e: { text: string }) => e.text).join("\n")).not.toContain(fill.id);
   });
 });
 
@@ -217,7 +227,7 @@ describe("applicant fill recovery", () => {
     expect(html).toContain("could not verify complete and correct filling");
     const [incident] = await t.query(internal.improve.incidents.forIssues, {});
     expect(incident).toMatchObject({ kind: "fill", failures: 1 });
-    const session = (await start(t))!;
+    const session = await startOn(t, incident.id);
     const safe = await seen(t, session);
     expect(safe).toMatchObject({ incident: incident.id, kind: "fill" });
     for (const value of [app, fill.id, "PRIVATE PACKET ANSWER", "tunnel.test"]) {
@@ -453,9 +463,51 @@ describe("research sessions", () => {
     return { t, busy: q[0], quiet: q[1] };
   }
 
-  it("start on the incident an application waits on, one at a time, and give the researcher its public facts", async () => {
+  it("choose from a board that says what is urgent and who has what, and never share an incident", async () => {
+    const { t, busy, quiet } = await incidents();
+    const board = () => t.query(internal.improve.research.board, {});
+    const claim = (id: Id<"research">, incident: string) => t.mutation(internal.improve.research.claim, { id, incident, why: "it blocks others" });
+    const a = (await start(t, 3))!, b = (await start(t, 3))!;
+    expect(await start(t, 3)).toBeNull(); // two incidents, and two sessions choosing
+    expect(await board()).toMatchObject([{ id: busy.id, urgent: true, free: true }, { id: quiet.id, urgent: false, free: true }]);
+    expect(JSON.stringify(await board())).not.toMatch(/application|waiting/);
+    expect(await seen(t, a)).toMatchObject({ incident: null });
+    await claim(a.id, quiet.id); // its own choice, not the first
+    await expect(claim(b.id, quiet.id)).rejects.toThrow(new RegExp(`${nameOf(a.id)} is working on it`));
+    await expect(claim(a.id, busy.id)).rejects.toThrow(/a session works on one/);
+    await claim(b.id, busy.id);
+    await t.mutation(internal.improve.lab.say, { session: a.id, text: "the label is outside the frame" });
+    expect((await board())[1]).toMatchObject({ free: false, why: `${nameOf(a.id)} is working on it`, lastSaid: "the label is outside the frame" });
+    const heard = async (session: Id<"research">) => (await t.query(internal.improve.lab.events, { since: 0, session })).events.map((e) => e.text);
+    expect(await heard(b.id)).toContain(`researcher ${nameOf(a.id)}: the label is outside the frame`);
+    expect(await heard(a.id)).not.toContain(`researcher ${nameOf(a.id)}: the label is outside the frame`); // not its own
+    await t.mutation(internal.improve.research.stop, { id: b.id, summary: "no luck" });
+    expect((await board())[0]).toMatchObject({ free: false, why: expect.stringMatching(/^resting until/), earlier: ["stopped: no luck"] });
+  });
+
+  it("do nothing before claiming, and are not started again and again if they claim nothing", async () => {
+    const { t } = await incidents();
+    const s = (await start(t))!;
+    const r = await t.fetch("/research/evaluate", { method: "POST", body: JSON.stringify({ pr: 1 }), headers: { authorization: `Bearer ${s.id}.${s.secret}` } });
+    expect(await r.json()).toEqual({ error: "claim an incident first" });
+    await t.mutation(internal.improve.research.stop, { id: s.id, summary: "nothing worth doing" });
+    expect(await start(t)).toBeNull();
+    await t.run((ctx) => ctx.db.patch(s.id, { endedAt: Date.now() - 3_600_000 }));
+    expect(await start(t)).not.toBeNull();
+  });
+
+  it("keep the commit, model and effort they ran on, and put them with the cost", async () => {
     const { t, busy } = await incidents();
-    const session = (await start(t))!;
+    const s = await startOn(t, busy.id), on = { version: "v1", model: "gpt-x", reasoning: "high" };
+    await t.mutation(api.improve.research.runsOn, { ...s, ...on });
+    await t.mutation(internal.improve.research.stop, { id: s.id, summary: "done" });
+    expect((await t.query(internal.improve.lab.view, {})).sessions).toMatchObject([on]);
+    expect(await t.run(async (ctx) => (await ctx.db.query("costs").collect()).filter((c) => c.trigger === "research"))).toMatchObject([{ what: "model", model: "gpt-x" }, { what: "box" }]);
+  });
+
+  it("run up to the limit, and give the researcher its incident's public facts", async () => {
+    const { t, busy } = await incidents();
+    const session = await startOn(t, busy.id);
     expect(await start(t)).toBeNull(); // the limit
     const s = await seen(t, session);
     expect(s).toMatchObject({ incident: busy.id, url: "https://jobs.example.com/acme/31", problem: "location_city: needs options", limitUsd: 5 });
@@ -467,19 +519,20 @@ describe("research sessions", () => {
   it("rest an incident after a session, longer each time, and end sessions that stop reporting or run out of time", async () => {
     const { t, busy, quiet } = await incidents();
     const tidy = () => t.mutation(internal.improve.research.tidy, {});
-    const first = (await start(t))!;
+    const first = await startOn(t, busy.id);
     await t.mutation(internal.improve.research.spent, { id: first.id, costUsd: 1.25, tokens: { input: 10, cached: 0, output: 1 } });
     await t.mutation(internal.improve.research.stop, { id: first.id, summary: "tried a combobox reader" });
     expect(await t.mutation(api.improve.research.heartbeat, first)).toBe(false); // its box closes
     const second = (await start(t))!;
-    expect((await seen(t, second)).incident).toBe(quiet.id); // the busy one rests
+    await expect(t.mutation(internal.improve.research.claim, { id: second.id, incident: busy.id, why: "x" })).rejects.toThrow(/resting until/);
+    await t.mutation(internal.improve.research.claim, { id: second.id, incident: quiet.id, why: "x" });
     await t.run(async (ctx) => ctx.db.patch(second.id, { heartbeat: Date.now() - 10 * 60_000 }));
     await tidy();
     expect(await seen(t, second)).toBeNull();
     expect(await start(t)).toBeNull(); // both rest now
     await t.run(async (ctx) => { for (const i of await ctx.db.query("incidents").collect()) await ctx.db.patch(i._id, { restUntil: Date.now() - 1 }); });
     await tidy(); // the rest is over
-    const third = (await start(t))!;
+    const third = await startOn(t, busy.id);
     const s = await seen(t, third);
     expect(s.incident).toBe(busy.id);
     expect(s.earlierSessions).toMatchObject([{ id: first.id, costUsd: 1.25, outcome: "stopped: tried a combobox reader" }]);
@@ -533,7 +586,7 @@ describe("research sessions", () => {
     expect((await core(`data/runs/${hidden}/`)).status).toBe(400);
     expect(await (await core("data")).json()).toMatchObject({ tables: expect.arrayContaining(["runs.json", "sessions.json"]) });
     await core("post", { text: "a combobox" });
-    expect((await t.query(internal.improve.lab.view, {})).thread.at(-1)).toMatchObject({ author: "researcher", text: "a combobox" });
+    expect((await t.query(internal.improve.lab.view, {})).thread.at(-1)).toMatchObject({ author: `researcher ${nameOf(s.id)}`, text: "a combobox" });
     expect(await (await core("stop", { summary: "done" })).json()).toBe("stopped");
     expect((await core("status")).status).toBe(401);
   });
@@ -565,7 +618,7 @@ describe("research sessions", () => {
     await t.mutation(internal.improve.incidents.setIssue, { id: busy.id, issue: 1, private: false });
     expect(await facts()).toMatchObject({ private: false }); // already public: saying less now would point at it
     await t.mutation(internal.improve.incidents.setIssue, { id: busy.id, issue: 1, private: true });
-    const s = (await start(t))!;
+    const s = await startOn(t, busy.id);
     expect(await seen(t, s)).toMatchObject({ private: true, url: busy.url });
     vi.stubGlobal("fetch", async () => Response.json({}));
     const r = await t.fetch("/research/issue/comment", { method: "POST", body: JSON.stringify({ text: "jobs.example.com needs a wait" }), headers: { authorization: `Bearer ${s.id}.${s.secret}` } })
@@ -576,7 +629,7 @@ describe("research sessions", () => {
   it("read only the owner's and the app's comments, and evaluate only this repository's branches", async () => {
     const { t, busy } = await incidents();
     await t.mutation(internal.improve.incidents.setIssue, { id: busy.id, issue: 7, private: false });
-    const s = (await start(t))!, headers = { authorization: `Bearer ${s.id}.${s.secret}` };
+    const s = await startOn(t, busy.id), headers = { authorization: `Bearer ${s.id}.${s.secret}` };
     const by = (login: string, more: object) => ({ user: { login }, body: login, ...more });
     vi.stubEnv("RESEARCHER_APP_ID", "12");
     vi.stubGlobal("fetch", async (url: string) => Response.json(
@@ -617,6 +670,10 @@ describe("research sessions", () => {
       expect(said.at(-1)).toMatch(/Reopened by Secretary/);
 
       const s = (await start(t))!;
+      const claim = (why: string) => t.fetch("/research/claim", { method: "POST", body: JSON.stringify({ incident: busy.id, why }), headers: { authorization: `Bearer ${s.id}.${s.secret}` } });
+      expect(await (await claim("jobs.example.com matters")).json()).toMatchObject({ error: expect.stringMatching(/where they are applying/) });
+      expect(await (await claim("comboboxes are everywhere")).json()).toMatchObject({ incident: busy.id });
+      expect(said.at(-1)).toMatch(new RegExp(`${nameOf(s.id)}.* is working on this: comboboxes are everywhere`));
       const comment = (text: string) => t.fetch("/research/issue/comment", { method: "POST", body: JSON.stringify({ text }), headers: { authorization: `Bearer ${s.id}.${s.secret}` } });
       await t.mutation(internal.apply.applicant.saveProfile, { facts: { address: "12 Analytical Row" } });
       expect(await (await comment("lives at 12 analytical row")).json()).toMatchObject({ error: expect.stringMatching(/applicant data/) });
@@ -735,28 +792,75 @@ describe("evaluations", () => {
     expect(e).toMatchObject({ status: "done", verdict: { kept: false, reasons: ["screen: worse on pass (mean difference per form -1.000)"] } });
   });
 
-  it("goes from the screen to every open visible form and the held-out forms, keeps a candidate better at p <= 0.05, and sees the owner's merge", async () => {
+  it("goes from the screen to the exam, keeps a candidate better at p <= 0.05, and sees the merge", async () => {
     const { t } = await setup();
     const forms = [];
     for (let i = 0; i < 5; i++) forms.push(await form(t, `https://jobs.lever.co/acme/${i}`));
     const h = await form(t, "https://jobs.lever.co/acme/h", true);
-    await form(t, "https://boards.greenhouse.io/other/1", true); // a system with no visible form: not in the full stage
+    await form(t, "https://boards.greenhouse.io/other/1", true); // a system with no visible form: not in the exam
     const id = await t.mutation(internal.improve.evaluations.requestEvaluation, { candidate: "v2", pr: 7, note: "better fills", forms: [forms[0]], repeats: 2 });
     const better = (side: Side) => ({ result: side === "candidate" ? result(1, 1) : result(0, 0.5) });
     expect(await stage(t, better)).toEqual({ surveys: 2, fills: 4 });
-    expect(await get(t, id)).toMatchObject({ status: "running", stage: "full", forms: [...forms, h] });
+    const exam = (await get(t, id))!;
+    expect(exam).toMatchObject({ status: "running", stage: "full" });
+    expect([...exam.forms].sort()).toEqual([...forms, h].sort());
     expect(JSON.stringify((await t.query(internal.improve.lab.view, {})).evaluations)).not.toContain(h); // nor while it runs
     expect(await stage(t, (side, f) => f === h ? { result: result(1, 1) } : better(side))).toEqual({ surveys: 12, fills: 24 });
     expect(await get(t, id)).toMatchObject({ status: "done", verdict: { kept: true, reasons: [] } });
     let v = await t.query(internal.improve.lab.view, {});
-    expect(v.thread.map((m: { text: string }) => m.text).join("\n")).toMatch(/passed the screen[\s\S]*KEPT; labelled kept for the owner to merge/);
-    expect(v.status.current).toBe("v1"); // the owner merges, not the core
-    await t.mutation(internal.improve.lab.setBase, { sha: "m1" }); // the core read the base branch after the owner merged
+    expect(v.thread.map((m: { text: string }) => m.text).join("\n")).toMatch(/passed the screen[\s\S]*: KEPT\./);
+    expect(v.status.current).toBe("v1"); // the core does not merge
+    await t.mutation(internal.improve.lab.setBase, { sha: "m1" }); // the core read the base branch after the merge
     v = await t.query(internal.improve.lab.view, {});
     expect(v.status.current).toBe("m1");
     expect(v.thread.at(-1)!.text).toMatch(/base branch moved to m1/);
     expect(Object.keys(v)).not.toContain("prs"); // pull requests live on GitHub
     expect(JSON.stringify(v.evaluations)).not.toContain(h); // the held-out form stays hidden
+  });
+
+  it("sets an exam of ten forms however many there are, the same one if asked again, another for another incident", async () => {
+    const { t } = await setup();
+    const make = async (system: string, n: number, holdout = false) => { const ids = []; for (let i = 0; i < n; i++) ids.push(await form(t, `https://jobs.${system}.com/${holdout ? "h" : "v"}/${i}`, holdout)); return ids; };
+    const visible = [...await make("one", 20), ...await make("two", 20), ...await make("three", 1)], hidden = await make("one", 6, true);
+    const incident = (formId: Id<"forms">) => t.run((ctx) => ctx.db.insert("incidents", { formId, status: "open", version: "v1", problem: "", failures: 1 }));
+    const exam = (incidentId: Id<"incidents">) => t.run(async (ctx) => (await examForms(ctx as any, { _id: "e" as any, incidentId })).map((f) => f._id));
+    const x = await incident(visible[0]), first = await exam(x);
+    expect(first).toHaveLength(10);
+    expect(new Set(first).size).toBe(10);
+    expect(first[0]).toBe(visible[0]);
+    expect(first.filter((f) => hidden.includes(f))).toHaveLength(3);
+    expect(first).toContain(visible[40]); // the system with a single form is not crowded out
+    expect(await exam(x)).toEqual(first);
+    expect(await exam(await incident(visible[0]))).not.toEqual(first);
+    await t.run((ctx) => ctx.db.patch(first[1], { closed: "gone" }));
+    const after = await exam(x);
+    expect(after).toHaveLength(10);
+    expect(after).not.toContain(first[1]);
+  });
+
+  it("lets GitHub merge only what was kept, and leaves a change to the researcher to the owner", async () => {
+    const { t } = await setup();
+    let files = [{ filename: "workspace/fill.ts" }];
+    const sent: { path: string; body: any }[] = [];
+    vi.stubGlobal("fetch", async (url: string, o: RequestInit) => {
+      const path = new URL(url).pathname.replace("/repos/owner/copy", "");
+      if (path.startsWith("/compare/")) return Response.json({ behind_by: 0, files });
+      sent.push({ path, body: JSON.parse(String(o.body)) });
+      return Response.json({});
+    });
+    const verdict = async (kept?: boolean) => {
+      sent.length = 0;
+      await t.action(internal.improve.issues.verdict, { pr: 7, sha: "abc", text: "said", kept });
+      return sent.filter((x) => x.path === "/statuses/abc").map((x) => [x.body.context, x.body.state]);
+    };
+    try {
+      expect(await verdict()).toEqual([]); // past the screen: nothing is decided yet
+      expect(await verdict(false)).toEqual([["secretary/exam", "failure"]]);
+      expect(await verdict(true)).toEqual([["secretary/exam", "success"]]);
+      files = [{ filename: "workspace/fill.ts" }, { filename: "workspace/research.ts" }];
+      expect(await verdict(true)).toEqual([["secretary/exam", "pending"]]);
+      expect(sent.at(-1)!.body.body).toMatch(/the owner decides/);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it("voids an evaluation when the core fails", async () => {
@@ -809,7 +913,7 @@ describe("evaluations", () => {
     await t.mutation(api.shared.runs.finish, { ...r, observation: { questions } });
     expect((await t.query(internal.apply.applicant.listApplications, {}))[0].stage).toBe("observing"); // a trial's survey serves no one
     expect(await t.query(internal.improve.lab.trialObservation, { version: "v2", formId })).toMatchObject({ questions });
-    const ev = await t.query(internal.improve.lab.events, { since: 0 });
+    const ev = await t.query(internal.improve.lab.events, { since: 0, session: await anySession(t) });
     expect(ev.events.map((e: { text: string }) => e.text).join()).toMatch(new RegExp(`trial survey ${runId} done`));
   });
 

@@ -7,7 +7,7 @@ A version is a commit. The sealed core (`src/`, `convex/`) you can read but not 
     survey.ts     the surveyor: an agent that writes the observation
     fill.ts       the filler: an agent that fills from the packet and stops before submit
     agent.ts      pi (https://pi.dev) with browser tools; prints each step, which the core records as the run's log
-    research.ts   you: the core starts this program here for each research session, one incident each
+    research.ts   you: the core starts this program here for each research session, on one incident it chooses
     config.json   models and reasoning levels per role
     skills/       Agent Skills (https://agentskills.io): a folder per skill with a SKILL.md (name, description)
     notes.md      your notes, if you keep any; what the next session needs goes on the incident's issue

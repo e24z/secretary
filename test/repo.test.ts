@@ -2,7 +2,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { commit, leaks, refusal, researcherName, researcherToken } from "../convex/shared/repo";
+import { changesResearcher, commit, leaks, refusal, researcherName, researcherToken, setExam } from "../convex/shared/repo";
 
 let server: Server, calls: { method: string; path: string; auth: string; body: any }[] = [], replies: Record<string, unknown> = {};
 beforeAll(async () => {
@@ -68,8 +68,29 @@ it("mints the researcher's token as its app, for this repository alone", async (
   vi.stubEnv("RESEARCHER_APP_ID", "12"); vi.stubEnv("RESEARCHER_INSTALLATION_ID", "34"); vi.stubEnv("RESEARCHER_APP_KEY", privateKey);
   replies["/app/installations/34/access_tokens"] = { token: "ghs_x" };
   expect(await researcherToken()).toBe("ghs_x");
-  expect(calls[0]).toMatchObject({ method: "POST", body: { repositories: ["copy"] } });
+  expect(calls[0]).toMatchObject({ method: "POST", body: { repositories: ["copy"], permissions: { contents: "write", statuses: "read" } } });
+  calls = [];
+  await setExam("abc", "success", "passed").catch(() => {}); // the core is the same app, with a token that can set the status
+  expect(calls.map((c) => c.path)).toEqual(["/app/installations/34/access_tokens", "/statuses/abc"]);
+  expect(calls[0].body.permissions).toMatchObject({ contents: "read", statuses: "write" });
+  expect(calls[1].auth).toBe("Bearer ghs_x");
+  calls = [];
   replies["/app"] = { slug: "adas-researcher" };
   expect(await researcherName()).toBe("adas-researcher[bot]");
+  vi.stubEnv("RESEARCHER_APP_KEY", "");
   expect(JSON.parse(Buffer.from(calls[0].auth.split(".")[1], "base64url").toString())).toMatchObject({ iss: "12" });
+});
+it("knows a candidate that changes the researcher itself, which the owner merges", async () => {
+  const config = (research: string, fill: string) => ({ content: Buffer.from(JSON.stringify({ research, fill })).toString("base64").replace(/(.{20})/g, "$1\n") });
+  const changes = async (files: object[], mine = config("a", "a")) => {
+    replies["/compare/main...abc"] = { behind_by: 0, files };
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", (url: string, o: RequestInit) => url.includes("/contents/") ? Promise.resolve(Response.json(url.endsWith("ref=main") ? config("a", "a") : mine)) : real(url, o));
+    try { return await changesResearcher("abc"); } finally { vi.unstubAllGlobals(); }
+  };
+  expect(await changes([file("workspace/fill.ts", "+x")])).toBe(false);
+  expect(await changes([file("workspace/research.ts", "+x")])).toBe(true);
+  expect(await changes([file("workspace/x.ts", "+x", { status: "renamed", previous_filename: "workspace/research.ts" })])).toBe(true);
+  expect(await changes([file("workspace/config.json", "+x")], config("a", "b"))).toBe(false); // another model for fills: the exam tests it
+  expect(await changes([file("workspace/config.json", "+x")], config("b", "a"))).toBe(true);
 });

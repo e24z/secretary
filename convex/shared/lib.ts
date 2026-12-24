@@ -23,7 +23,7 @@ export async function runAuth(ctx: QueryCtx, runId: Id<"runs">, secret: string):
 /** The current version: the base branch's commit. */
 export async function currentVersion(ctx: QueryCtx): Promise<string> {
   const b = await ctx.db.query("base").first();
-  if (!b) throw new ConvexError("no base branch yet: convex/improve/issues.ts reads it from GitHub every minute, once GITHUB_TOKEN is set");
+  if (!b) throw new ConvexError("no base branch yet: convex/improve/issues.ts reads it from GitHub every minute, once it can reach GitHub");
   return b.sha;
 }
 
@@ -43,6 +43,17 @@ export async function surveyPending(ctx: QueryCtx, formId: Id<"forms">, version:
       .some((r) => r.kind === "survey" && r.formId === formId && r.version === version)) return true;
   return false;
 }
+
+const FIRST = "amber ashen azure bold brass brisk bronze calm clear cobalt copper coral crisp dusky early fair fleet frosty gentle gilded golden hazel indigo ivory jade keen late lively lunar mellow misty mossy nimble noble olive opal pale patient plain quiet rapid ruby russet sable scarlet silver sleek slate solar steady still stormy sturdy sunny swift teal tidal topaz umber velvet vivid warm wild windy".split(" ");
+const LAST = "badger bison bittern bream carp cicada condor coot crane cricket curlew dace dingo dormouse dove eagle egret eider elk falcon ferret finch fox gannet gecko grebe grouse hare hawk heron hobby ibex ibis jackdaw jay kestrel kite lark linnet lynx marten merlin mole moth newt osprey otter owl petrel pike pipit plover puffin quail raven robin seal shrew siskin snipe stoat swallow tern wren".split(" ");
+/** A session's name, for people and for other sessions: two words that follow from its id, which stays the record. */
+export function nameOf(session: string) {
+  let h = 2166136261; // FNV-1a, which needs no waiting
+  for (const c of session) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0;
+  return `${FIRST[h % FIRST.length]}-${LAST[(h >>> 12) % LAST.length]}`;
+}
+/** How a researcher signs on the thread, so the others can tell who is speaking. */
+export const researcher = (session: string) => `researcher ${nameOf(session)}`;
 
 export const post = (ctx: MutationCtx, author: string, text: string) => ctx.db.insert("thread", { author, text });
 

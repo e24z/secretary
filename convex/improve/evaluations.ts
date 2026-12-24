@@ -6,7 +6,7 @@
 //   data     testdata.ts invents one person who answers each side's schema (one packet when they agree), and calls `prepared`;
 //   fill     every repeat, a fill for each side, interleaved;
 // and when every form is done the stage is decided. Two stages: the screen on the researcher's few forms, then, if not
-// worse, the full stage on every open visible form and the held-out forms of their systems; both run afresh.
+// worse, the full stage, which is the exam: EXAM_FORMS of the open forms (`examForms`); both run afresh.
 // A failure of a side's code scores its fills zero. A failure in the sealed core voids the evaluation and goes to the
 // owner. The verdict is the keep rule's (improve/keep.ts), said on the pull request.
 import { ConvexError, v } from "convex/values";
@@ -14,7 +14,8 @@ import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { listingClosed } from "./incidents";
-import { currentVersion, post, queueRun, report } from "../shared/lib";
+import { onGitHub } from "../shared/repo";
+import { currentVersion, post, queueRun, report, sha256 } from "../shared/lib";
 import { pick, visibleForm } from "./lab";
 import { FIX_REPEATS, keep, keepFix, screen, sideScore, type ScoredFill } from "./keep";
 import { schemaKey, type FillScore, type Question } from "../shared/types";
@@ -23,6 +24,8 @@ import { evaluationStage } from "../schema";
 const MIN_REPEATS = 2;
 const DATA_MS = 15 * 60_000;
 const SCREEN_MAX = 5; // forms in a screen: few, so a bad candidate costs little
+// The exam's size does not grow with the pool: each form is two surveys and, at 3 repeats, six fills.
+const EXAM_FORMS = 10, EXAM_HELD_OUT = 3;
 const SIDES = ["current", "candidate"] as const;
 type Evaluation = Doc<"evaluations">;
 
@@ -50,18 +53,32 @@ export const requestEvaluation = internalMutation({
     if (shut.length) throw new ConvexError(`closed: ${shut.map((f) => f._id).join(", ")}`);
     const id = await ctx.db.insert("evaluations", { candidate, current, pr, note, stage: "screen", forms: chosen.map((f) => f._id), repeats, status: "running", incidentId });
     await startStage(ctx, id);
-    const text = `Evaluation ${id} started: ${candidate.slice(0, 10)} (${note}). Screen on ${chosen.length} form(s), ${repeats} repeats; if not worse, the full stage on every open visible form and the held-out forms of their systems.`;
+    const text = `Evaluation ${id} started: ${candidate.slice(0, 10)} (${note}). Screen on ${chosen.length} form(s), ${repeats} repeats; if not worse, the exam.`;
     await post(ctx, "core", text);
     return id;
   },
 });
 
-/** The full stage: every open visible form, and every open held-out form of the same application systems. */
-async function fullForms(ctx: QueryCtx) {
-  const all = (await ctx.db.query("forms").collect()).filter((f) => !f.closed);
-  const visible = all.filter((f) => !f.holdout);
-  const systems = new Set(visible.map((f) => f.system));
-  return [...visible, ...all.filter((f) => f.holdout && systems.has(f.system))];
+/**
+ * The exam: EXAM_FORMS open forms, up to EXAM_HELD_OUT of them held out, of systems that also have a visible form. The incident's
+ * form is always one. The rest go round the application systems in turn, its own first, so that each is tested before any is
+ * tested twice. Which forms of a system come first is a shuffle fixed by the incident (or pull request): another incident gets
+ * other forms, so the whole pool is covered over time, but asking again gets the same ones, not a luckier draw.
+ */
+export async function examForms(ctx: QueryCtx, e: Pick<Evaluation, "_id" | "incidentId" | "pr">) {
+  const target = e.incidentId && (await ctx.db.get((await ctx.db.get(e.incidentId))!.formId));
+  const seed = e.incidentId ?? e.pr ?? e._id;
+  const open = (await ctx.db.query("forms").collect()).filter((f) => !f.closed && f._id !== target?._id);
+  const place = new Map(await Promise.all(open.map(async (f) => [f._id, await sha256(`${seed} ${f._id}`)] as const)));
+  const inTurn = (forms: Doc<"forms">[]) => {
+    const systems = new Map<string, Doc<"forms">[]>();
+    for (const f of forms.sort((a, b) => place.get(a._id)! < place.get(b._id)! ? -1 : 1)) systems.set(f.system, [...(systems.get(f.system) ?? []), f]);
+    const order = [...systems.values()].sort((a, b) => Number(b[0].system === target?.system) - Number(a[0].system === target?.system));
+    return Array.from({ length: Math.max(0, ...order.map((fs) => fs.length)) }, (_, i) => order.flatMap((fs) => fs.slice(i, i + 1))).flat();
+  };
+  const visible = inTurn(open.filter((f) => !f.holdout)), known = new Set([...visible, ...(target ? [target] : [])].map((f) => f.system));
+  const heldOut = inTurn(open.filter((f) => f.holdout && known.has(f.system))).slice(0, EXAM_HELD_OUT);
+  return [...(target ? [target] : []), ...visible.slice(0, EXAM_FORMS - heldOut.length - (target ? 1 : 0)), ...heldOut];
 }
 
 // ---- The steps. ----
@@ -189,10 +206,10 @@ async function score(ctx: QueryCtx, e: Evaluation) {
 const summary = (x: ReturnType<typeof sideScore>) =>
   `${x.passAll}/${x.forms.length} forms passing every repeat, ${(x.matched.reduce((a, b) => a + b, 0) / Math.max(x.matched.length, 1) * 100).toFixed(0)}% matched`;
 
-/** Post on the thread, and on the pull request; a kept one gets its label. */
-async function announce(ctx: MutationCtx, e: Evaluation, text: string, kept = false) {
+/** Post on the thread, and on the pull request; `kept` once it is decided. */
+async function announce(ctx: MutationCtx, e: Evaluation, text: string, kept?: boolean) {
   await post(ctx, "core", text);
-  if (e.pr && process.env.GITHUB_TOKEN) await ctx.scheduler.runAfter(0, internal.improve.issues.verdict, { pr: e.pr, text, kept });
+  if (e.pr && onGitHub()) await ctx.scheduler.runAfter(0, internal.improve.issues.verdict, { pr: e.pr, sha: e.candidate, text, kept });
 }
 
 /** Every form of the stage is done. A screen not worse goes on to the full stage; the full stage gets the keep rule. */
@@ -210,9 +227,9 @@ async function decide(ctx: MutationCtx, id: Id<"evaluations">) {
       return end(scores, { kept: false, reasons: [`screen: ${r.reason}`] },
         `Evaluation ${id} (${e.candidate.slice(0, 10)}: ${e.note}): not kept at the screen, ${r.reason}. ` +
         `Candidate ${summary(scores.screen.candidate)}; current ${summary(scores.screen.current)}.`);
-    const full = await fullForms(ctx);
+    const full = await examForms(ctx, e);
     await ctx.db.patch("evaluations", id, { stage: "full", forms: full.map((f) => f._id), scores });
-    await announce(ctx, e, `Evaluation ${id} passed the screen (${r.reason}); full stage on ${full.filter((f) => !f.holdout).length} visible and ${full.filter((f) => f.holdout).length} held-out form(s).`);
+    await announce(ctx, e, `Evaluation ${id} passed the screen (${r.reason}); the exam is on ${full.filter((f) => !f.holdout).length} visible and ${full.filter((f) => f.holdout).length} held-out form(s).`);
     return startStage(ctx, id);
   }
   const k = keep(s.candidate, s.current);
@@ -225,7 +242,7 @@ async function decide(ctx: MutationCtx, id: Id<"evaluations">) {
     visible: { current: sideScore(s.current.visible), candidate: sideScore(s.candidate.visible), tests: k.visible.tests },
     heldOut: { current: passRate(s.current.heldOut), candidate: passRate(s.candidate.heldOut) } };
   await end(scores, verdict,
-    `Evaluation ${id} (${e.candidate.slice(0, 10)}: ${e.note}${e.incidentId ? `; the fix rule, incident ${e.incidentId}` : ""}): ${verdict.kept ? "KEPT; labelled kept for the owner to merge" : "not kept"}. ` +
+    `Evaluation ${id} (${e.candidate.slice(0, 10)}: ${e.note}${e.incidentId ? `; the fix rule, incident ${e.incidentId}` : ""}): ${verdict.kept ? "KEPT" : "not kept"}. ` +
     `Visible: ${summary(scores.visible.candidate)} vs ${summary(scores.visible.current)} (${k.visible.tests.map((t) => `${t.level}: p(better) ${t.better.toFixed(3)}`).join(", ")}). ` +
     `Held out: ${(scores.heldOut.candidate - scores.heldOut.current).toFixed(2)}.${verdict.reasons.length ? " " + verdict.reasons.join("; ") + "." : ""}`);
 }

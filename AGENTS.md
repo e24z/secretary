@@ -64,7 +64,8 @@ cost money as they are used: suggest they set a budget in each.
    ```
 4. **GitHub.** Set `REPO` to their copy, as `owner/name`. They make a
    [fine-grained token](https://github.com/settings/personal-access-tokens/new) for that repository alone, with Contents: read,
-   Issues: read and write, Pull requests: read and write, and set it as `GITHUB_TOKEN`.
+   Issues: read and write, Pull requests: read and write, and set it as `GITHUB_TOKEN`. If they set up the research agent below, Secretary
+   uses its app for everything on GitHub, and they can remove this token.
 5. **The model.** Any endpoint with OpenAI's Responses and Chat Completions APIs. Set `INFERENCE_BASE_URL` (OpenAI's is
    `https://api.openai.com/v1`); they set `INFERENCE_API_KEY`. The endpoint must have the models named in
    `workspace/config.json`. To use others, change them there and push to `main`, and set `TESTDATA_MODEL` too.
@@ -85,19 +86,26 @@ cost money as they are used: suggest they set a budget in each.
 ## The research agent
 
 Leave it off unless they ask for it. It can spend up to `RESEARCH_DAY_USD` ($10 by default) in any 24 hours, and it starts by itself
-once the three settings below are there. It acts on GitHub as an app of their own, never anyone else's.
+once the three settings below are there. It acts on GitHub as an app of their own, never anyone else's,
+and its issues, comments, pull requests and merges carry the app's name.
 
 1. **The app.** They open this link, with a name nobody else has used in both places marked `NAME`, and press Create:
-   `https://github.com/settings/apps/new?name=NAME&url=https://github.com/NAME&public=false&webhook_active=false&contents=write&pull_requests=write`.
+   `https://github.com/settings/apps/new?name=NAME&url=https://github.com/NAME&public=false&webhook_active=false&contents=write&pull_requests=write&issues=write&statuses=write`.
    They then generate a private key on its page, which downloads a `.pem` file, and install the app on their copy alone.
-2. **Keep it off `main`**, so that only they can merge. GitHub refuses this on a private repository without a paid plan. If it does,
-   tell them that the agent is then only told not to push to `main`, and let them decide.
+2. **Let it merge only what passed.** The agent merges its own pull requests; this makes GitHub refuse any that is behind `main` or that
+   Secretary's evaluation did not pass (`secretary/exam`). The owner is not held to it. GitHub refuses this on a private repository
+   without a paid plan. If it does, tell them that nothing but its instructions would then stop the agent changing `main`, and let them decide.
    ```bash
+   gh api repos/OWNER/secretary --method PATCH -F allow_auto_merge=true
    gh api repos/OWNER/secretary/rulesets --method POST --input - <<'JSON'
-   {"name": "Only the owner changes main", "target": "branch", "enforcement": "active",
+   {"name": "Only what passed the exam reaches main", "target": "branch", "enforcement": "active",
     "bypass_actors": [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}],
     "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
-    "rules": [{"type": "update"}, {"type": "deletion"}, {"type": "non_fast_forward"}]}
+    "rules": [{"type": "deletion"}, {"type": "non_fast_forward"},
+     {"type": "pull_request", "parameters": {"required_approving_review_count": 0, "dismiss_stale_reviews_on_push": false,
+       "require_code_owner_review": false, "require_last_push_approval": false, "required_review_thread_resolution": false}},
+     {"type": "required_status_checks", "parameters": {"strict_required_status_checks_policy": true,
+       "required_status_checks": [{"context": "secretary/exam"}]}}]}
    JSON
    ```
 3. **The settings**, the key last. The app's id is on its page; the installation's is the number that ends the address of the page
@@ -108,7 +116,7 @@ once the three settings below are there. It acts on GitHub as an app of their ow
    openssl pkcs8 -topk8 -nocrypt -in <the .pem file> | npx convex env set RESEARCHER_APP_KEY
    ```
 
-`npx convex run improve/incidents:queue` lists the forms it is working on or will. Each session's log, conversation and video are kept
+`npx convex run improve/incidents:queue` lists the incidents its sessions choose from. Each session's log, conversation and video are kept
 in Convex.
 
 ## Optional settings
@@ -121,7 +129,7 @@ Set with `npx convex env set`.
 | `PUBLIC_URL` | A domain of their own that passes `/review`, `/review/ping` and `/upload` on to the deployment |
 | `TESTDATA_MODEL` | The model that invents test applicants |
 | `RUN_CONCURRENCY` | Surveys and fills at once (16) |
-| `RESEARCH_SESSIONS` | Research sessions at once (1; 0 stops them) |
+| `RESEARCH_SESSIONS` | Research sessions at once (3; 0 stops them) |
 | `SESSION_USD`, `SESSION_MIN` | The most one session may spend ($5) and last (90 minutes) |
 | `RESEARCH_DAY_USD` | The most research may spend in any 24 hours, in dollars (10). Their agent can say how much is left: `get_spending` |
 

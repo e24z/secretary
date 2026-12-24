@@ -1,5 +1,5 @@
-// One open survey and one open fill incident can coexist per form. Research takes one an application waits on
-// first; which do is read from the applications, never kept here. A survey failure blocks applicants awaiting a reading, and successful reading resolves it.
+// One open survey and one open fill incident can coexist per form. Researchers choose between them (research.ts), and see first
+// those an application waits on; which do is read from the applications, never kept here. A survey failure blocks applicants awaiting a reading, and successful reading resolves it.
 // A fill failure can be investigated with synthetic data while the applicant reviews or chooses a retry.
 // A kept synthetic fix resolves a fill incident only after issues.ts confirms its exact tree is current.
 // A held-out form leaves the held-out set when an applicant needs a fix, but background discovery cannot reveal it.
@@ -147,7 +147,7 @@ export async function reread(ctx: MutationCtx, version: string) {
   }
 }
 
-/** Incidents not closed, in the order the core works on them: those an application waits on, then oldest. */
+/** Incidents not closed, in the order researchers see them: those an application waits on, then oldest. */
 export const queue = internalQuery({
   args: {},
   handler: async (ctx) => {
