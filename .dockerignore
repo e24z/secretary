@@ -1,0 +1,6 @@
+# Only what the Dockerfile copies: never .env files, the workspace or local state.
+*
+!package.json
+!package-lock.json
+!convex
+!src

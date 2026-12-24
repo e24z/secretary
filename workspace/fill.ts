@@ -1,0 +1,44 @@
+// The fill: fills a form from a packet and stops before submit. The sealed core checks it at handover.
+
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { finishTool, frontPage, runAgent } from "./agent";
+import { fillAshbyForm, isAshbyJobBoard } from "./ashby";
+import { greenhouseFillBrief, isGreenhouseJobBoard, observeGreenhouseAttachments } from "./greenhouse";
+import { fillGreenhouseForm } from "./greenhouse-form";
+import type { Question } from "./readers";
+
+export const brief = `You are the filler. You fill a job application form from the applicant's packet.
+The form is open in the browser. The packet is ./packet.json: answers keyed by question key; each document answer
+gives the file's path. ./questions.json is the form's survey: each question's label, kind, options and locator.
+Fill every question the packet answers and attach the documents. Change nothing the packet does not answer.
+Never submit, never sign in. Stop before submit, then call finish, listing anything you could not fill and why.
+The applicant checks the form and submits it.
+If you learn something your skills do not say, write it to ./out/notes.md, never the applicant's answers.`;
+
+export async function fill(job: { url: string; questions: Question[]; packet: Record<string, unknown>; files: Record<string, string> },
+  config: { model: string; reasoning: string }, cwd: string) {
+  const greenhouse = isGreenhouseJobBoard(job.url);
+  if (greenhouse) {
+    const page = await frontPage();
+    const handover = await fillGreenhouseForm(page, job.questions, job.packet, job.files);
+    if (handover) return handover;
+    if (Object.keys(job.files).length) await observeGreenhouseAttachments(page);
+  } else if (isAshbyJobBoard(job.url)) {
+    const handover = await fillAshbyForm(await frontPage(), job.questions, job.packet, job.files);
+    if (handover) return handover;
+  }
+
+  const packet: Record<string, unknown> = { ...job.packet };
+  for (const [key, path] of Object.entries(job.files)) packet[key] = { ...(packet[key] as object), path };
+  await writeFile(join(cwd, "packet.json"), JSON.stringify(packet, null, 1));
+  await writeFile(join(cwd, "questions.json"), JSON.stringify(job.questions, null, 1));
+
+  const finish = finishTool("Hand over: the form is filled and you stopped before submit.", { type: "object", properties: {
+    unfilled: { type: "array", items: { type: "object", properties: { key: { type: "string" }, reason: { type: "string" } } } },
+    closed: { type: "string", description: "only if the posting is closed: what the page says" } } });
+  await runAgent({ ...config, cwd, skills: `${import.meta.dirname}/skills`, browser: true, tools: [finish.tool],
+    prompt: `${brief}${greenhouse ? greenhouseFillBrief : ""}\n\nTask: fill the form at ${job.url}, open in the browser, from ./packet.json.` }, finish.done);
+  if (!finish.done()) throw new Error("the filler stopped without handing over");
+  return finish.value() as { unfilled?: { key: string; reason: string }[]; closed?: string };
+}

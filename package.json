@@ -1,0 +1,40 @@
+{
+  "name": "secretary",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "image": "uv run --script src/image.py"
+  },
+  "dependencies": {
+    "@convex-dev/mcp": "^0.1.0",
+    "@convex-dev/state-machines": "^0.2.1",
+    "@earendil-works/pi-coding-agent": "^1.10.0",
+    "@modelcontextprotocol/server": "^2.6.0",
+    "@react-pdf/renderer": "^4.9.2",
+    "convex": "^1.51.2",
+    "convex-helpers": "0.1.128",
+    "jose": "^6.3.1",
+    "marked": "^15.0.12",
+    "modal": "^0.12.0",
+    "openai": "^7.74.0",
+    "pdf-lib": "^1.17.1",
+    "playwright-core": "^1.66.0",
+    "react": "^19.3.1",
+    "standardwebhooks": "^1.4.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@edge-runtime/vm": "^5.0.0",
+    "@modelcontextprotocol/client": "^2.6.0",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "convex-test": "^0.0.76",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
+    "unpdf": "^3.1.0",
+    "vitest": "^5.1.2"
+  }
+}

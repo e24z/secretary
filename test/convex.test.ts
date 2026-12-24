@@ -1,0 +1,882 @@
+/// <reference types="vite/client" />
+import { convexTest } from "convex-test";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { api, internal } from "../convex/_generated/api";
+import { advanceTime, register } from "@convex-dev/state-machines/test";
+import { drawStateDiagram, listMissingDescriptions } from "@convex-dev/state-machines";
+import { machines } from "../convex/apply/machines";
+import schema from "../convex/schema";
+import type { Id } from "../convex/_generated/dataModel";
+import { questions } from "./fixtures/form";
+import { systemOf } from "../convex/shared/forms";
+import { start as startSession } from "../convex/improve/research";
+
+const modules = import.meta.glob("../convex/**/*.*s");
+const result = (pass: 0 | 1, matched: number) => ({ pass, matched, outsideEdits: 0, brokenReaders: 0, unpreparedRequired: 0, unobservedControls: 0, statuses: {} });
+type T = ReturnType<typeof convexTest>;
+
+/** The applicant's agent, which asked to be told what happens. */
+const agent = (t: T) => t.run(async (ctx) => {
+  await ctx.db.insert("subscriptions", { id: "sub_agent", url: "https://agent.example.com/", secret: `whsec_${btoa("x".repeat(32))}`, until: Date.now() + 3_600_000 });
+});
+/** Everything the applicant's agent has been told, in order. */
+const news = (t: T) => t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((f) => f.name.startsWith("apply/webhook"))
+  .map((f) => JSON.parse(f.args[0].body).data as { application: string; what: string }).map((d) => ({ id: d.application, what: d.what })));
+vi.mock("node:https", () => ({ request: (_url: URL, _options: object, done: (res: unknown) => void) => ({ on: () => {}, end: () => {
+  const on: Record<string, () => void> = {}, res = { statusCode: 200, setEncoding: () => res, on: (name: string, f: () => void) => { on[name] = f; return res; } };
+  done(res); on.end();
+} }) }));
+
+async function setup() {
+  const t = convexTest(schema, modules);
+  register(t);
+  await t.mutation(internal.improve.lab.setBase, { sha: "v1" }); // main; candidates are other commits, e.g. "v2"
+  await agent(t);
+  return { t };
+}
+
+async function claim(t: T, id: Id<"runs">) {
+  return t.run(async (ctx) => { await ctx.db.patch(id, { status: "running", claimedAt: Date.now() }); return { id, secret: (await ctx.db.get(id))!.secret }; });
+}
+const queued = (t: T) => t.run(async (ctx) => (await ctx.db.query("runs").collect()).filter((r: any) => r.status === "queued").map((r) => ({ id: r._id, kind: r.kind })));
+/** Start a session if there is room and an incident ready; it has no box here. */
+const start = (t: T, max = 1) => t.run((ctx) => startSession(ctx as any, max));
+/** What a running session sees of itself. */
+const seen = async (t: T, s: { id: Id<"research">; secret: string }) => (await t.query(internal.improve.research.byToken, { token: `${s.id}.${s.secret}` }))!;
+async function runOne(t: T, kind: string) {
+  const q = (await queued(t)).find((r: { kind: string }) => r.kind === kind)!;
+  return claim(t, q.id);
+}
+/** Forms by hand, so a test chooses which are held out. */
+async function form(t: T, url: string, holdout = false) {
+  return t.run((ctx) => ctx.db.insert("forms", { url, system: systemOf(url), holdout }));
+}
+
+beforeEach(() => { vi.stubEnv("CONVEX_SITE_URL", "https://site.test"); });
+
+describe("applicant flow", () => {
+  it("tells the applicant's agent when their form was read, and when it could not be", async () => {
+    const { t } = await setup();
+    const app = await t.mutation(internal.apply.applicant.track, { url: "https://jobs.example.com/acme/7" });
+    expect(await news(t)).toEqual([]);
+    await t.mutation(api.shared.runs.finish, { ...await runOne(t, "survey"), observation: { questions } });
+    expect(await news(t)).toEqual([{ id: app.id, what: "formRead" }]);
+    const other = await t.mutation(internal.apply.applicant.track, { url: "https://jobs.example.com/acme/8" });
+    await t.mutation(api.shared.runs.finish, { ...await runOne(t, "survey"), error: "no form found" });
+    expect(await news(t)).toEqual([{ id: app.id, what: "formRead" }, { id: other.id, what: "formUnreadable" }]);
+  });
+
+  it("tracks, observes, refuses a bad packet, fills and reviews", async () => {
+    const { t } = await setup();
+    const app = await t.mutation(internal.apply.applicant.track, { url: "https://jobs.example.com/acme/1#apply" });
+    expect(app).toMatchObject({ url: "https://jobs.example.com/acme/1", stage: "observing" });
+    expect(await t.mutation(internal.apply.applicant.track, { url: "https://jobs.example.com/acme/1" })).toMatchObject({ id: app.id }); // once per listing
+
+    const survey = await runOne(t, "survey");
+    const spec = await t.query(api.shared.runs.spec, survey);
+    expect(spec).toMatchObject({ kind: "survey", url: "https://jobs.example.com/acme/1", version: "v1" });
+    await t.mutation(api.shared.runs.finish, { ...survey, observation: { questions } });
+
+    const qs = await t.query(internal.apply.applicant.questions, { id: app.id });
+    expect(qs.stage).toBe("answering");
+    expect(qs.questions![0]).toEqual({ key: "name", label: "Full name", kind: "text", required: true });
+
+    const bad = await t.mutation(internal.apply.applicant.savePacket, { id: app.id, answers: { country: "Narnia" } }).catch((e) => e);
+    expect(bad.data.errors).toEqual(['"country" (Country): "Narnia" is not one of the options: ["France","Kenya"]']);
+
+    const { documentId, link } = await t.mutation(internal.apply.applicant.documentLink, { name: "cv.pdf" });
+    expect(link).toMatch(/^https:\/\/site\.test\/upload\?t=/);
+    const notYet = await t.mutation(internal.apply.applicant.savePacket, { id: app.id, answers: {}, documents: { cv: documentId } }).catch((e) => e);
+    expect(notYet.data.errors[0]).toMatch(/has not been uploaded/);
+    const form = new FormData();
+    form.append("file", new Blob(["%PDF cv bytes"], { type: "application/pdf" }));
+    const up = await t.fetch(`/upload?${new URL(link).searchParams}`, { method: "POST", body: form });
+    expect(up.status).toBe(200);
+
+    await t.mutation(internal.apply.applicant.saveProfile, { facts: { email: "ada@example.com" } });
+    expect(await t.query(internal.apply.applicant.profile, {})).toEqual({ email: "ada@example.com" });
+
+    // A partial packet is kept but not ready, and a browser is never opened for it.
+    const partial = await t.mutation(internal.apply.applicant.savePacket, { id: app.id, answers: { country: "Kenya" } });
+    expect(partial.stage).toBe("answering");
+    expect(partial.missing.map((m: { key: string }) => m.key)).toContain("name");
+    await expect(t.mutation(internal.apply.applicant.startFill, { id: app.id })).rejects.toThrow(/required questions are unanswered/);
+    // Answers merge: the country saved before stays.
+    const ready = await t.mutation(internal.apply.applicant.savePacket, { id: app.id, answers: { name: "Ada Lovelace", auth: "Yes" }, documents: { cv: documentId } });
+    expect(ready).toMatchObject({ stage: "ready", missing: [] });
+    expect(ready.notes?.[0]).toMatch(/the applicant's own CV.*make this role's CV/u);
+    // An applicant who chose their own CV as it is hears no such note.
+    expect(await t.query(internal.apply.applicant.settings, {})).toEqual({ tailor: null, github: false });
+    await t.mutation(internal.apply.applicant.saveSettings, { tailor: false });
+    expect((await t.mutation(internal.apply.applicant.savePacket, { id: app.id, answers: {}, documents: { cv: documentId } })).notes).toBeUndefined();
+    expect((await t.mutation(internal.apply.applicant.startFill, { id: app.id })).stage).toBe("filling");
+
+    const fill = await runOne(t, "fill");
+    const fspec = await t.query(api.shared.runs.spec, fill);
+    expect(fspec.packet).toMatchObject({ name: "Ada Lovelace", cv: { file: "cv.pdf", sha256: expect.stringMatching(/^[0-9a-f]{64}$/) } });
+    expect(fspec.review).toBe(true);
+    await t.mutation(api.shared.runs.setLive, { ...fill, liveUrl: "https://tunnel.test/vnc.html" });
+    await t.mutation(api.shared.runs.finish, { ...fill, result: result(1, 1), handover: { unfilled: [] } });
+
+    const review = await t.query(internal.apply.applicant.reviewLink, { id: app.id });
+    expect(review.link).toMatch(/^https:\/\/site\.test\/review\?t=/);
+    const page = await t.fetch(`/review?${new URL(review.link!).searchParams}`);
+    const html = await page.text();
+    expect(html).toContain("https://tunnel.test/vnc.html");
+    expect(html).toMatch(/Files in this application.*cv\.pdf.*[0-9a-f]{12}/su); // which CV went in, by hash
+    expect(await t.query(api.shared.runs.reviewOpen, fill)).toBe(true);
+    await t.mutation(api.shared.runs.reviewClosed, fill);
+    expect((await t.query(internal.apply.applicant.listApplications, {}))[0].stage).toBe("ready");
+
+    // The researcher never sees an applicant's own fill: its recording and logs carry their answers.
+    const seen = (await t.query(internal.improve.lab.view, {})).runs.map((r: { _id: string }) => r._id);
+    expect(seen).toContain(survey.id);
+    expect(seen).not.toContain(fill.id);
+    await expect(t.query(internal.improve.lab.runFiles, { runId: fill.id })).rejects.toThrow(/no such run/);
+    expect((await t.query(internal.improve.lab.events, { since: 0 })).events.map((e: { text: string }) => e.text).join("\n")).not.toContain(fill.id);
+  });
+});
+
+describe("an application's allowed moves", () => {
+  async function at(state: { kind: "applied" | "filling" | "ready" | "closed" } | { kind: "review"; token: string; until: number }) {
+    const { t } = await setup();
+    const { id } = await t.mutation(internal.apply.applicant.track, { url: "https://jobs.example.com/acme/1" });
+    await t.mutation(api.shared.runs.finish, { ...(await runOne(t, "survey")), observation: { questions } });
+    await t.run((ctx) => ctx.db.patch(id, { state }));
+    return { t, id, stage: async () => (await t.query(internal.apply.applicant.listApplications, {}))[0].stage };
+  }
+
+  it("never fills a submitted application again, unless it was marked by mistake", async () => {
+    const { t, id, stage } = await at({ kind: "applied" });
+    await expect(t.mutation(internal.apply.applicant.savePacket, { id, answers: {} })).rejects.toThrow(/at stage applied/);
+    await expect(t.mutation(internal.apply.applicant.observeAgain, { id })).rejects.toThrow(/FORM_KNOWN/);
+    await expect(t.mutation(internal.apply.applicant.startFill, { id })).rejects.toThrow(/at stage applied/);
+    await t.mutation(internal.apply.applicant.markApplied, { id });
+    expect(await stage()).toBe("applied");
+    await t.mutation(internal.apply.applicant.markApplied, { id, applied: false });
+    expect(await stage()).toBe("answering");
+  });
+
+  it("does not read the form again, or take it as submitted, while a browser is filling it", async () => {
+    const { t, id, stage } = await at({ kind: "filling" });
+    await expect(t.mutation(internal.apply.applicant.observeAgain, { id })).rejects.toThrow();
+    await expect(t.mutation(internal.apply.applicant.markApplied, { id })).rejects.toThrow();
+    expect(await stage()).toBe("filling");
+  });
+
+  it("closes a review at its deadline even if its browser died, and an open page moves the deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const { t, id, stage } = await at({ kind: "ready" });
+      const runId = await t.run(async (ctx) => {
+        const app = (await ctx.db.get(id))!;
+        const runId = await ctx.db.insert("runs", { kind: "fill", applicationId: id, formId: app.formId, status: "running", claimedAt: Date.now(), secret: "s", version: "v1", holdout: false, files: [] });
+        await ctx.db.patch(id, { state: { kind: "filling" }, runId });
+        return runId;
+      });
+      await t.mutation(api.shared.runs.finish, { id: runId, secret: "s", result: result(1, 1), handover: { unfilled: [] } });
+      const { link } = await t.query(internal.apply.applicant.reviewLink, { id });
+      await advanceTime(t, 9 * 60_000);
+      await t.fetch(`/review/ping${new URL(link!).search}`, { method: "POST" });
+      await advanceTime(t, 90_000);
+      expect(await stage()).toBe("review");
+      await advanceTime(t, 60_000);
+      expect(await stage()).toBe("ready");
+      await t.mutation(api.shared.runs.reviewClosed, { id: runId, secret: "s" }); // the browser reports late: nothing to do
+      expect(await stage()).toBe("ready");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("explains every state and move", () => {
+    expect(listMissingDescriptions(machines.manifests)).toEqual([]);
+    expect(drawStateDiagram(machines.manifests[0])).toContain("review --> applied");
+  });
+});
+
+describe("applicant fill recovery", () => {
+  async function filling(url = "https://jobs.example.com/acme/1") {
+    const { t } = await setup();
+    const { app, run } = await t.run(async (ctx) => {
+      const formId = await ctx.db.insert("forms", { url, system: "example", holdout: false });
+      const app = await ctx.db.insert("applications", { formId, url, state: { kind: "filling" } });
+      const run = await ctx.db.insert("runs", { kind: "fill", applicationId: app, formId, status: "queued", secret: "secret", version: "v1", holdout: false, files: [] });
+      await ctx.db.patch(app, { runId: run });
+      return { app, run };
+    });
+    return { t, app, fill: await claim(t, run) };
+  }
+
+  it("keeps the incomplete review alive and wakes research with only fixed safe facts", async () => {
+    const { t, app, fill } = await filling();
+    await t.mutation(api.shared.runs.setLive, { ...fill, liveUrl: "https://tunnel.test/vnc.html" });
+    await t.mutation(api.shared.runs.finish, { ...fill, result: { ...result(1, 1), unpreparedRequired: 1 }, handover: { unfilled: [{ key: "private", reason: "PRIVATE PACKET ANSWER" }] } });
+    const review = await t.query(internal.apply.applicant.reviewLink, { id: app });
+    expect(review).toMatchObject({ stage: "review", checker: { complete: false, unpreparedRequired: 1 } });
+    expect(await t.query(api.shared.runs.reviewOpen, fill)).toBe(true);
+    const html = await (await t.fetch(new URL(review.link!).pathname + new URL(review.link!).search)).text();
+    expect(html).toContain("could not verify complete and correct filling");
+    const [incident] = await t.query(internal.improve.incidents.forIssues, {});
+    expect(incident).toMatchObject({ kind: "fill", failures: 1 });
+    const session = (await start(t))!;
+    const safe = await seen(t, session);
+    expect(safe).toMatchObject({ incident: incident.id, kind: "fill" });
+    for (const value of [app, fill.id, "PRIVATE PACKET ANSWER", "tunnel.test"]) {
+      expect(JSON.stringify([incident, safe])).not.toContain(value);
+    }
+    await t.mutation(internal.improve.lab.setBase, { sha: "v2" });
+    expect(await queued(t)).toEqual([]);
+    expect((await t.query(internal.improve.incidents.queue, {}))[0]).toMatchObject({ kind: "fill", status: "open" });
+  });
+
+  it("records hard failure, deduplicates on retry, and does not close on a successful survey", async () => {
+    const { t, app, fill } = await filling();
+    const privateError = "private answer or applicant token";
+    await t.mutation(api.shared.runs.finish, { ...fill, error: privateError, closed: privateError });
+    expect(await t.run(async (ctx) => (await ctx.db.query("forms").first())?.closed ?? null)).toBeNull();
+    expect(await news(t)).toEqual([{ id: app, what: "fillFailed" }]);
+    const [incident] = await t.query(internal.improve.incidents.queue, {});
+    expect(incident).toMatchObject({ kind: "fill", waiting: true, failures: 1 });
+    expect(JSON.stringify(incident)).not.toContain(privateError);
+    expect(await queued(t)).toEqual([]);
+
+    const next = await t.run(async (ctx) => {
+      const first = (await ctx.db.get(fill.id))!;
+      const id = await ctx.db.insert("runs", { kind: "fill", applicationId: app, formId: first.formId, status: "queued", secret: "secret", version: "v1", holdout: false, files: [] });
+      await ctx.db.patch(app, { state: { kind: "filling" }, runId: id });
+      return id;
+    });
+    await t.mutation(api.shared.runs.finish, { ...(await claim(t, next)), error: privateError });
+    expect((await t.query(internal.improve.incidents.queue, {}))[0]).toMatchObject({ id: incident.id, failures: 2 });
+    // A survey on the same form still serves applicants independently and cannot close the fill incident.
+    await t.mutation(internal.apply.applicant.track, { url: "https://jobs.example.com/acme/1" });
+    const survey = await t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "queued", version: "v1", secret: "s", holdout: false, formId: incident.formId, files: [] }));
+    await t.mutation(api.shared.runs.finish, { ...(await claim(t, survey)), observation: { questions } });
+    expect((await t.query(internal.improve.incidents.queue, {}))[0]).toMatchObject({ id: incident.id, status: "open" });
+  });
+
+  it("fails abandoned fills instead of requeuing an applicant browser and rejects private incident addresses", async () => {
+    const { t, app, fill } = await filling();
+    await t.run((ctx) => ctx.db.patch(fill.id, { claimedAt: 0 }));
+    await t.mutation(internal.shared.runs.expire, {});
+    expect(await t.run((ctx) => ctx.db.get(fill.id))).toMatchObject({ status: "failed" });
+    expect(await queued(t)).toEqual([]);
+    expect(await t.run((ctx) => ctx.db.get(app))).toMatchObject({ state: { kind: "ready" } });
+    expect(await news(t)).toEqual([{ id: app, what: "fillFailed" }]);
+    expect(await t.query(internal.improve.incidents.queue, {})).toMatchObject([{ kind: "fill" }]);
+    const privateForm = await filling("https://jobs.example.com/acme/1?secret=PRIVATE_TOKEN");
+    await privateForm.t.mutation(api.shared.runs.finish, { ...privateForm.fill, error: "PRIVATE_TOKEN" });
+    expect(await privateForm.t.query(internal.improve.incidents.forIssues, {})).toEqual([]);
+    const owner = await privateForm.t.query(internal.improve.lab.ownerStatus, {});
+    expect(owner.reports.join()).not.toContain("PRIVATE_TOKEN");
+  });
+
+  it("requires a kept synthetic result before closing and offers an explicit retry", async () => {
+    const { t, fill, app } = await filling();
+    await t.mutation(api.shared.runs.finish, { ...fill, error: "failed" });
+    const [incident] = await t.query(internal.improve.incidents.queue, {});
+    const evaluationId = await t.run((ctx) => ctx.db.insert("evaluations", { candidate: "v2", current: "v1", note: "synthetic", repeats: 3,
+      forms: [incident.formId], incidentId: incident.id, status: "done", verdict: { kept: false, reasons: [] } }));
+    expect(await t.mutation(internal.improve.incidents.confirmFillFix, { evaluationId, base: "v1" })).toBe(false);
+    await t.run((ctx) => ctx.db.patch(evaluationId, { verdict: { kept: true, reasons: [] } }));
+    expect(await t.query(internal.improve.incidents.keptFillFixes, {})).toEqual([{ evaluationId, candidate: "v2" }]);
+    expect(await start(t)).toBeNull(); // wait for an owner merge
+    expect(await t.mutation(internal.improve.incidents.confirmFillFix, { evaluationId, base: "v2" })).toBe(false);
+    await t.mutation(internal.improve.lab.setBase, { sha: "v2" });
+    expect(await t.mutation(internal.improve.incidents.confirmFillFix, { evaluationId, base: "v2" })).toBe(true);
+    expect(await t.query(internal.improve.incidents.queue, {})).toEqual([]);
+    expect(await queued(t)).toEqual([]);
+    expect(await news(t)).toEqual([{ id: app, what: "fillFailed" }, { id: app, what: "fillFixed" }]);
+  });
+
+  it("accepts a deterministic long public SmartRecruiters posting path", async () => {
+    const { t, fill } = await filling("https://jobs.smartrecruiters.com/BoschGroup/744000165047429-undergraduate-placement-year-2027-product-reliability-intern");
+    await t.mutation(api.shared.runs.finish, { ...fill, error: "failed" });
+    expect(await t.query(internal.improve.incidents.queue, {})).toMatchObject([{ kind: "fill" }]);
+  });
+
+  it("does not reveal a failed held-out background survey", async () => {
+    const { t } = await setup();
+    const held = await form(t, "https://jobs.example.com/held-out", true);
+    const run = await t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "queued", version: "v1", secret: "s", holdout: true, formId: held, files: [] }));
+    await t.mutation(api.shared.runs.finish, { ...(await claim(t, run)), error: "no form" });
+    expect(await t.query(internal.improve.incidents.queue, {})).toEqual([]);
+    expect(await t.run((ctx) => ctx.db.get(held))).toMatchObject({ holdout: true });
+  });
+});
+
+describe("incidents: a form the current version cannot read", () => {
+  const url = "https://jobs.example.com/acme/9";
+  async function waiting() {
+    const { t } = await setup();
+    return { t, a: await t.mutation(internal.apply.applicant.track, { url }) };
+  }
+const queuedSurveys = async (t: T) => (await queued(t)).filter((r: { kind: string }) => r.kind === "survey").length;
+
+  it("opens on a failed survey and tells the applicant once; asking again does not pay for another survey", async () => {
+    const { t, a } = await waiting();
+    await t.mutation(api.shared.runs.finish, { ...(await runOne(t, "survey")), error: "the observation breaks the contract: location_city: needs options" });
+    const [inc] = await t.query(internal.improve.incidents.queue, {});
+    expect(inc).toMatchObject({ url, status: "open", waiting: true, failures: 1, version: "v1" });
+    expect(await news(t)).toEqual([{ id: a.id, what: "formUnreadable" }]);
+
+    expect(await t.mutation(internal.apply.applicant.observeAgain, { id: a.id })).toMatch(/researchers to fix/);
+    expect(await queuedSurveys(t)).toBe(0);
+  });
+
+  it("says at once what practice already found of a form: that it was read, or that it cannot be yet", async () => {
+    const { t } = await setup();
+    const practised = async (address: string, found: object) => {
+      const formId = await form(t, address);
+      const run = await t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "queued", version: "v1", secret: "s", holdout: false, formId, files: [] }));
+      await t.mutation(api.shared.runs.finish, { ...(await claim(t, run)), ...found });
+      return t.mutation(internal.apply.applicant.track, { url: address });
+    };
+    expect(await practised("https://jobs.example.com/acme/11", { observation: { questions } })).toMatchObject({ stage: "answering", note: expect.stringMatching(/already read/) });
+    expect(await practised("https://jobs.example.com/acme/12", { error: "no form found" })).toMatchObject({ stage: "observing", note: expect.stringMatching(/researchers to fix/) });
+    expect(await queuedSurveys(t)).toBe(0);
+  });
+
+  it("is read again once when the current version changes; a read tells the applicant and closes it", async () => {
+    const { t, a } = await waiting();
+    await t.mutation(api.shared.runs.finish, { ...(await runOne(t, "survey")), error: "no form found" });
+
+    await t.mutation(internal.improve.lab.setBase, { sha: "v2" });
+    await t.mutation(internal.improve.lab.setBase, { sha: "v2" }); // the same version twice: one survey
+    expect(await queuedSurveys(t)).toBe(1);
+    expect((await t.query(internal.improve.incidents.queue, {}))[0].status).toBe("rereading");
+
+    const r = await runOne(t, "survey");
+    await t.mutation(api.shared.runs.finish, { ...r, observation: { questions } });
+    expect(await t.query(internal.improve.incidents.queue, {})).toEqual([]);
+    expect(await news(t)).toEqual([{ id: a.id, what: "formUnreadable" }, { id: a.id, what: "formRead" }]);
+  });
+
+  it("goes to be fixed when the address only adds Greenhouse's public job number; any other parameter keeps it private", async () => {
+    for (const [query, open] of [["?gh_jid=8921970002", 1], ["?gh_jid=8921970002&token=x", 0]] as const) {
+      const { t } = await setup();
+      await t.mutation(internal.apply.applicant.track, { url: url + query });
+      await t.mutation(api.shared.runs.finish, { ...(await runOne(t, "survey")), error: "no form found" });
+      expect(await t.query(internal.improve.incidents.queue, {})).toHaveLength(open);
+    }
+  });
+
+  it("stays open, and tells no one again, when the new version fails too", async () => {
+    const { t, a } = await waiting();
+    await t.mutation(api.shared.runs.finish, { ...(await runOne(t, "survey")), error: "no form found" });
+    await t.mutation(internal.improve.lab.setBase, { sha: "v2" });
+    await t.mutation(api.shared.runs.finish, { ...(await runOne(t, "survey")), error: "still no form" });
+    expect((await t.query(internal.improve.incidents.queue, {}))[0]).toMatchObject({ status: "open", failures: 2, version: "v2", problem: "still no form" });
+    expect(await news(t)).toEqual([{ id: a.id, what: "formUnreadable" }]);
+  });
+
+  it("tries a survey the core broke once more before opening one, and reports the core's failure", async () => {
+    const { t } = await waiting();
+    await t.mutation(api.shared.runs.finish, { ...(await runOne(t, "survey")), coreError: "Error: chrome crashed\n at x" });
+    expect(await t.query(internal.improve.incidents.queue, {})).toEqual([]);
+    expect(await queuedSurveys(t)).toBe(1);
+    await t.mutation(api.shared.runs.finish, { ...(await runOne(t, "survey")), coreError: "Error: chrome crashed\n at x" });
+    expect((await t.query(internal.improve.incidents.queue, {}))[0].problem).toMatch(/reported to the owner/);
+    expect((await t.query(internal.improve.lab.ownerStatus, {})).reports.join()).toMatch(/chrome crashed/);
+  });
+
+  it("closes when the listing has closed, and tells those waiting", async () => {
+    const { t, a } = await waiting();
+    await t.mutation(api.shared.runs.finish, { ...(await runOne(t, "survey")), error: "no form found" });
+    await t.mutation(internal.improve.lab.setBase, { sha: "v2" });
+    await t.mutation(api.shared.runs.finish, { ...(await runOne(t, "survey")), closed: "This job is no longer open." });
+    expect(await t.query(internal.improve.incidents.queue, {})).toEqual([]);
+    expect(await news(t)).toEqual([{ id: a.id, what: "formUnreadable" }, { id: a.id, what: "listingClosed" }]);
+  });
+
+  it("tells those already answering when the listing closes, and reads it again if they say it is open", async () => {
+    const { t, a } = await waiting();
+    const observation = async () => ({ ...(await runOne(t, "survey")), observation: { questions } });
+    const stage = () => t.run(async (ctx) => (await ctx.db.get(a.id as any) as any).state.kind);
+    await t.mutation(api.shared.runs.finish, await observation());
+    expect(await stage()).toBe("answering");
+    const formId = await t.run(async (ctx) => (await ctx.db.query("forms").first())!._id);
+    await t.mutation(internal.improve.lab.closeForm, { formId, reason: "no longer open" });
+    expect(await stage()).toBe("closed");
+    expect(await news(t)).toEqual([{ id: a.id, what: "formRead" }, { id: a.id, what: "listingClosed" }]);
+    await t.mutation(internal.apply.applicant.observeAgain, { id: a.id });
+    expect(await stage()).toBe("observing");
+    await t.mutation(api.shared.runs.finish, await observation());
+    expect(await stage()).toBe("answering");
+    expect(await t.run(async (ctx) => (await ctx.db.get(formId))!.closed ?? null)).toBeNull();
+  });
+
+  it("closes when a researcher finds the listing gone, and tells those waiting", async () => {
+    const { t, a } = await waiting();
+    await t.mutation(api.shared.runs.finish, { ...(await runOne(t, "survey")), error: "no such host" });
+    const [{ formId }] = await t.query(internal.improve.incidents.queue, {});
+    await t.mutation(internal.improve.lab.closeForm, { formId, reason: "its site is gone" });
+    expect(await t.query(internal.improve.incidents.queue, {})).toEqual([]);
+    expect(await news(t)).toEqual([{ id: a.id, what: "formUnreadable" }, { id: a.id, what: "listingClosed" }]);
+    await t.mutation(internal.improve.lab.setBase, { sha: "v2" });
+    expect(await queuedSurveys(t)).toBe(0); // a new version does not read it again
+  });
+
+  it("orders the queue by what an application waits on, then age", async () => {
+    const { t } = await setup();
+    await t.mutation(internal.apply.applicant.track, { url: "https://jobs.example.com/acme/20" });
+    await t.mutation(api.shared.runs.finish, { ...(await runOne(t, "survey")), error: "no form found" });
+    const second = await t.mutation(internal.apply.applicant.track, { url: "https://jobs.example.com/acme/21" });
+    await t.mutation(api.shared.runs.finish, { ...(await runOne(t, "survey")), error: "no form found" });
+    const order = async () => (await t.query(internal.improve.incidents.queue, {})).map((i: { url: string; waiting: boolean }) => [i.url.slice(-2), i.waiting]);
+    expect(await order()).toEqual([["20", true], ["21", true]]);
+    await t.run(async (ctx) => { for (const a of await ctx.db.query("applications").collect()) if (a._id !== second.id) await ctx.db.patch(a._id, { state: { kind: "applied" } }); });
+    expect(await order()).toEqual([["21", true], ["20", false]]); // they applied by themselves: it can wait
+  });
+
+  it("is never opened by an evaluation's or a trial's survey", async () => {
+    const { t } = await waiting(); // its own survey stays queued
+    const formId = await t.run(async (ctx) => (await ctx.db.query("forms").first())!._id);
+    const evaluationId = await t.run((ctx) => ctx.db.insert("evaluations", { candidate: "v2", current: "v1", note: "", repeats: 2, forms: [formId], status: "running" }));
+    for (const extra of [{ trial: true }, { evaluationId, side: "candidate" as const, repeat: 0 }]) {
+      const runId = await t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "queued", version: "v2", secret: "s", holdout: false, formId, files: [], ...extra }));
+      await t.mutation(api.shared.runs.finish, { ...(await claim(t, runId)), error: "no form found" });
+    }
+    expect(await t.query(internal.improve.incidents.queue, {})).toEqual([]);
+    expect(await news(t)).toEqual([]);
+  });
+});
+
+describe("research sessions", () => {
+  async function incidents() {
+    const { t } = await setup();
+    await t.mutation(internal.apply.applicant.track, { url: "https://jobs.example.com/acme/30" });
+    await t.mutation(api.shared.runs.finish, { ...(await runOne(t, "survey")), error: "no form found" });
+    await t.mutation(internal.apply.applicant.track, { url: "https://jobs.example.com/acme/31" });
+    await t.mutation(api.shared.runs.finish, { ...(await runOne(t, "survey")), error: "location_city: needs options" });
+    await t.run(async (ctx) => { for (const a of await ctx.db.query("applications").collect()) if (a.url.endsWith("/30")) await ctx.db.patch(a._id, { state: { kind: "applied" } }); }); // no one waits on it now
+    const q = await t.query(internal.improve.incidents.queue, {});
+    return { t, busy: q[0], quiet: q[1] };
+  }
+
+  it("start on the incident an application waits on, one at a time, and give the researcher its public facts", async () => {
+    const { t, busy } = await incidents();
+    const session = (await start(t))!;
+    expect(await start(t)).toBeNull(); // the limit
+    const s = await seen(t, session);
+    expect(s).toMatchObject({ incident: busy.id, url: "https://jobs.example.com/acme/31", problem: "location_city: needs options", limitUsd: 5 });
+    expect(JSON.stringify(s)).not.toMatch(/applications|waiting/);
+    expect(await t.query(internal.improve.research.byToken, { token: `${session.id}.guess` })).toBeNull();
+    await expect(t.mutation(api.improve.research.heartbeat, { id: session.id, secret: "guess" })).rejects.toThrow(/bad session secret/);
+  });
+
+  it("rest an incident after a session, longer each time, and end sessions that stop reporting or run out of time", async () => {
+    const { t, busy, quiet } = await incidents();
+    const tidy = () => t.mutation(internal.improve.research.tidy, {});
+    const first = (await start(t))!;
+    await t.mutation(internal.improve.research.spent, { id: first.id, costUsd: 1.25, tokens: { input: 10, cached: 0, output: 1 } });
+    await t.mutation(internal.improve.research.stop, { id: first.id, summary: "tried a combobox reader" });
+    expect(await t.mutation(api.improve.research.heartbeat, first)).toBe(false); // its box closes
+    const second = (await start(t))!;
+    expect((await seen(t, second)).incident).toBe(quiet.id); // the busy one rests
+    await t.run(async (ctx) => ctx.db.patch(second.id, { heartbeat: Date.now() - 10 * 60_000 }));
+    await tidy();
+    expect(await seen(t, second)).toBeNull();
+    expect(await start(t)).toBeNull(); // both rest now
+    await t.run(async (ctx) => { for (const i of await ctx.db.query("incidents").collect()) await ctx.db.patch(i._id, { restUntil: Date.now() - 1 }); });
+    await tidy(); // the rest is over
+    const third = (await start(t))!;
+    const s = await seen(t, third);
+    expect(s.incident).toBe(busy.id);
+    expect(s.earlierSessions).toMatchObject([{ id: first.id, costUsd: 1.25, outcome: "stopped: tried a combobox reader" }]);
+    await t.run(async (ctx) => ctx.db.patch(third.id, { until: Date.now() - 1 }));
+    await tidy();
+    expect(await t.run((ctx) => ctx.db.get(third.id))).toMatchObject({ status: "ended", outcome: "time limit reached" });
+  });
+
+  it("end at their spending limit", async () => {
+    const { t } = await incidents();
+    const s = (await start(t))!;
+    await t.mutation(internal.improve.research.spent, { id: s.id, costUsd: 5.01, tokens: { input: 1, cached: 0, output: 1 } });
+    expect(await t.run((ctx) => ctx.db.get(s.id))).toMatchObject({ status: "ended", outcome: "spending limit ($5.00) reached", costUsd: 5.01 });
+  });
+
+  it("stay within the day's limit, with their runs, while applicants' own runs go on", async () => {
+    const { t, busy } = await incidents();
+    const cost = (usd: number, trigger: "research" | "asked") => t.run((ctx) => ctx.db.insert("costs", { trigger, what: "model", usd }));
+    await cost(50, "asked"); // what applicants use is not research
+    await cost(7, "research");
+    const s = (await start(t))!;
+    expect((await seen(t, s)).limitUsd).toBeCloseTo(3, 1); // what is left of the day's $10
+    await cost(2, "research"); // its trial
+    await t.mutation(internal.improve.research.spent, { id: s.id, costUsd: 1.5, tokens: { input: 1, cached: 0, output: 1 } });
+    expect(await t.run((ctx) => ctx.db.get(s.id))).toMatchObject({ status: "ended", outcome: "the day's spending limit reached", costUsd: 1.5 });
+    expect(await start(t)).toBeNull();
+    const run = { kind: "survey" as const, status: "queued" as const, version: "v1", secret: "s", holdout: false, formId: busy.formId, files: [] };
+    const trial = await t.run((ctx) => ctx.db.insert("runs", { ...run, trial: true, why: "research" }));
+    const own = await t.run((ctx) => ctx.db.insert("runs", { ...run, why: "asked" }));
+    const status = (id: Id<"runs">) => t.run(async (ctx) => (await ctx.db.get(id))!.status);
+    vi.stubEnv("SECRETARY_IMAGE", "secretary:test");
+    await t.mutation(internal.shared.runs.launch, {});
+    expect([await status(trial), await status(own)]).toEqual(["queued", "running"]);
+    vi.stubEnv("RESEARCH_DAY_USD", "100");
+    await t.mutation(internal.shared.runs.launch, {});
+    expect(await status(trial)).toBe("running");
+    vi.unstubAllEnvs();
+  });
+
+  it("reach the core with their token alone, which never shows a held-out run and stops working when they end", async () => {
+    const { t } = await incidents();
+    const held = await form(t, "https://jobs.example.com/acme/60", true);
+    const hidden = await t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "done", version: "v1", secret: "run-secret", holdout: true, formId: held, files: [] }));
+    const s = (await start(t))!;
+    const core = (path: string, body?: object, token = `${s.id}.${s.secret}`) =>
+      t.fetch(`/research/${path}`, { method: body ? "POST" : "GET", body: body && JSON.stringify(body), headers: { authorization: `Bearer ${token}` } });
+    expect((await core("status", undefined, `${s.id}.guess`)).status).toBe(401);
+    expect(await (await core("status")).json()).toMatchObject({ current: "v1", session: { id: s.id, spentUsd: 0 } });
+    const runs = await (await core("data/runs.json")).text();
+    expect(runs).not.toMatch(new RegExp(`${hidden}|${held}|secret`));
+    expect((await core(`data/runs/${hidden}/`)).status).toBe(400);
+    expect(await (await core("data")).json()).toMatchObject({ tables: expect.arrayContaining(["runs.json", "sessions.json"]) });
+    await core("post", { text: "a combobox" });
+    expect((await t.query(internal.improve.lab.view, {})).thread.at(-1)).toMatchObject({ author: "researcher", text: "a combobox" });
+    expect(await (await core("stop", { summary: "done" })).json()).toBe("stopped");
+    expect((await core("status")).status).toBe(401);
+  });
+
+  it("evaluate a session's fix on the incident's form, with at least 3 repeats, and start no session while it runs", async () => {
+    const { t, busy } = await incidents();
+    const other = await form(t, "https://jobs.example.com/acme/40");
+    const e = await t.mutation(internal.improve.evaluations.requestEvaluation, { candidate: "v2", note: "combobox", forms: [other], repeats: 2, incidentId: busy.id });
+    const ev = (await t.run((ctx) => ctx.db.get(e)))!;
+    expect(ev).toMatchObject({ forms: [busy.formId, other], repeats: 3, incidentId: busy.id });
+    await t.run(async (ctx) => { for (const i of await ctx.db.query("incidents").collect()) if (i._id !== busy.id) await ctx.db.patch(i._id, { restUntil: Date.now() + 3_600_000 }); });
+    expect(await start(t)).toBeNull();
+  });
+
+  it("put only public facts on the issue, not that anyone is applying there", async () => {
+    const { t } = await incidents();
+    const facts = await t.query(internal.improve.incidents.forIssues, {});
+    expect(facts).toHaveLength(2);
+    const apps = await t.run(async (ctx) => (await ctx.db.query("applications").collect()).map((a) => a._id));
+    for (const id of apps) expect(JSON.stringify(facts)).not.toContain(id);
+    expect(JSON.stringify(facts)).not.toMatch(/waiting/);
+    expect(facts.map((f) => f.private)).toEqual([true, true]);
+  });
+
+  it("keep the applicant's forms off GitHub, from when the issue is opened, and refuse a comment that says where they are applying", async () => {
+    const { t, busy } = await incidents();
+    const facts = async () => (await t.query(internal.improve.incidents.forIssues, {})).find((f) => f.id === busy.id)!;
+    expect(await facts()).toMatchObject({ private: true });
+    await t.mutation(internal.improve.incidents.setIssue, { id: busy.id, issue: 1, private: false });
+    expect(await facts()).toMatchObject({ private: false }); // already public: saying less now would point at it
+    await t.mutation(internal.improve.incidents.setIssue, { id: busy.id, issue: 1, private: true });
+    const s = (await start(t))!;
+    expect(await seen(t, s)).toMatchObject({ private: true, url: busy.url });
+    vi.stubGlobal("fetch", async () => Response.json({}));
+    const r = await t.fetch("/research/issue/comment", { method: "POST", body: JSON.stringify({ text: "jobs.example.com needs a wait" }), headers: { authorization: `Bearer ${s.id}.${s.secret}` } })
+      .finally(() => vi.unstubAllGlobals());
+    expect(await r.json()).toMatchObject({ error: expect.stringMatching(/where they are applying/) });
+  });
+
+  it("read only the owner's and the app's comments, and evaluate only this repository's branches", async () => {
+    const { t, busy } = await incidents();
+    await t.mutation(internal.improve.incidents.setIssue, { id: busy.id, issue: 7, private: false });
+    const s = (await start(t))!, headers = { authorization: `Bearer ${s.id}.${s.secret}` };
+    const by = (login: string, more: object) => ({ user: { login }, body: login, ...more });
+    vi.stubEnv("RESEARCHER_APP_ID", "12");
+    vi.stubGlobal("fetch", async (url: string) => Response.json(
+      url.includes("/comments") ? [by("owner", { author_association: "OWNER" }), by("app", { author_association: "NONE", performed_via_github_app: { id: 12 } }),
+        by("other-app", { author_association: "NONE", performed_via_github_app: { id: 13 } }), by("stranger", { author_association: "CONTRIBUTOR" })]
+        : url.includes("/pulls/") ? { state: "open", number: 3, base: { ref: "main", repo: { id: 1 } }, head: { sha: "abc", repo: { id: 2 } } } : { number: 7 }));
+    try {
+      const issue = await (await t.fetch("/research/issue", { headers })).json();
+      expect(issue.comments.map((c: { author: string }) => c.author)).toEqual(["owner", "app"]);
+      const r = await t.fetch("/research/evaluate", { method: "POST", headers, body: JSON.stringify({ pr: 3, forms: [], repeats: 2 }) });
+      expect(await r.json()).toMatchObject({ error: expect.stringMatching(/someone else's copy/) });
+    } finally { vi.unstubAllGlobals(); vi.stubEnv("RESEARCHER_APP_ID", ""); }
+  });
+
+  it("keep GitHub's issues in step: opened, reopened if someone else closes one, closed when resolved; and refuse a leak in a session's comment", async () => {
+    const { t, busy } = await incidents();
+    const issues: any[] = [], said: string[] = [];
+    vi.stubEnv("GITHUB_TOKEN", "owner"); vi.stubEnv("SECRETARY_IMAGE", "secretary:test");
+    vi.stubGlobal("fetch", async (url: string, o: RequestInit) => {
+      const path = new URL(url).pathname.replace("/repos/owner/copy", ""), body = o.body && JSON.parse(String(o.body)), n = Number(path.split("/")[2]);
+      if (path === "/commits/main") return Response.json({ sha: "v1", commit: { tree: { sha: "t1" } } });
+      if (path === "/issues" && body) { issues.push({ number: issues.length + 1, state: "open", ...body }); return Response.json(issues.at(-1)); }
+      if (path === "/issues") return Response.json(issues);
+      if (path.endsWith("/comments") && body) said.push(`${n}: ${body.body}`);
+      else if (o.method === "PATCH") Object.assign(issues[n - 1], body);
+      else return new Response("no", { status: 404 });
+      return Response.json({});
+    });
+    try {
+      const sync = () => t.action(internal.improve.issues.sync, {});
+      await sync(); await sync();
+      expect(issues.map((i) => i.state)).toEqual(["open", "open"]); // one each, once
+      expect(said).toEqual([]);
+      const mine = issues.find((i) => i.body.includes(busy.id));
+      mine.state = "closed";
+      await sync();
+      expect(mine.state).toBe("open");
+      expect(said.at(-1)).toMatch(/Reopened by Secretary/);
+
+      const s = (await start(t))!;
+      const comment = (text: string) => t.fetch("/research/issue/comment", { method: "POST", body: JSON.stringify({ text }), headers: { authorization: `Bearer ${s.id}.${s.secret}` } });
+      await t.mutation(internal.apply.applicant.saveProfile, { facts: { address: "12 Analytical Row" } });
+      expect(await (await comment("lives at 12 analytical row")).json()).toMatchObject({ error: expect.stringMatching(/applicant data/) });
+      expect((await comment("the city field is a combobox")).status).toBe(200);
+      expect(said.at(-1)).toMatch(/combobox/);
+
+      const title = async (text: string) => (await t.fetch("/research/issue/title", { method: "POST", body: JSON.stringify({ text }), headers: { authorization: `Bearer ${s.id}.${s.secret}` } })).status;
+      expect(await title("jobs.example.com: the city field never opens")).toBe(400);
+      expect(await title("Greenhouse: typing the phone\n number changes the country")).toBe(200);
+      await sync();
+      expect(mine.title).toBe("Greenhouse: typing the phone number changes the country"); // and Secretary leaves it so
+
+      const close = (extra: object) => t.run((ctx) => ctx.db.patch(busy.id, { status: "closed", resolution: "the listing closed", ...extra }));
+      await close({});
+      await sync();
+      expect(mine.state).toBe("closed");
+      expect(said.at(-1)).toMatch(/Closed by Secretary: resolved/); // where the applicant is applying, no more is said
+      mine.state = "open";
+      await close({ private: false });
+      await sync();
+      expect(said.at(-1)).toMatch(/Closed by Secretary: the listing closed/);
+    } finally { vi.unstubAllGlobals(); vi.stubEnv("GITHUB_TOKEN", ""); vi.stubEnv("SECRETARY_IMAGE", ""); }
+  });
+
+  it("take a held-out form out of the held-out set when an applicant is waiting on it", async () => {
+    const { t } = await setup();
+    const held = await form(t, "https://jobs.example.com/acme/50", true);
+    await t.run(async (ctx) => {
+      await ctx.db.insert("applications", { url: "https://jobs.example.com/acme/50", formId: held, state: { kind: "observing" } }); });
+    const runId = await t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "queued", version: "v1", secret: "s", holdout: true, formId: held, files: [] }));
+    await t.mutation(api.shared.runs.finish, { ...(await claim(t, runId)), error: "no form found" });
+    expect(await t.run(async (ctx) => [(await ctx.db.get(held))!.holdout, (await ctx.db.get(runId))!.holdout])).toEqual([false, false]);
+  });
+});
+
+describe("the form pool", () => {
+  it("names application systems, and holds out one form of every system that reaches three", async () => {
+    expect(systemOf("https://job-boards.greenhouse.io/acme/jobs/1")).toBe("greenhouse");
+    expect(systemOf("https://jobs.lever.co/acme/1/apply")).toBe("lever");
+    expect(systemOf("https://careers.example.com/x")).toBe("example");
+    const { t } = await setup();
+    const ids = [];
+    for (let i = 0; i < 6; i++) ids.push(await t.mutation(internal.improve.lab.addForm, { url: `https://jobs.lever.co/acme/${i}` }));
+    const forms = await t.run((ctx) => ctx.db.query("forms").collect());
+    expect(forms.slice(0, 3).some((f) => f.holdout)).toBe(true);
+    expect(ids.filter((r) => r.heldOut).length).toBe(forms.filter((f) => f.holdout).length);
+    expect(ids.every((r) => r.heldOut ? !("id" in r) : "id" in r)).toBe(true); // a held-out form's id is never given out
+  });
+});
+
+describe("the researcher's view", () => {
+  it("never shows a held-out form, its observation or its runs", async () => {
+    const { t } = await setup();
+    const open = await form(t, "https://jobs.example.com/acme/1");
+    const held = await form(t, "https://jobs.example.com/acme/2", true);
+    for (const formId of [open, held]) await t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "queued", version: "v1", secret: "s", holdout: formId === held, formId, files: [] }));
+    const v = await t.query(internal.improve.lab.view, {});
+    expect(v.forms.map((f: { id: string }) => f.id)).toEqual([open]);
+    expect(v.runs.map((r: { formId: string }) => r.formId)).toEqual([open]);
+    expect(JSON.stringify(v)).not.toContain(held);
+    await expect(t.query(internal.improve.lab.trialObservation, { version: "v2", formId: held })).rejects.toThrow(/no such form/);
+    await expect(t.mutation(internal.improve.lab.trial, { version: "v2", kind: "survey", formId: held })).rejects.toThrow(/no such form/);
+  });
+});
+
+describe("evaluations", () => {
+  type Side = "current" | "candidate";
+  /** Finish every queued run of the kind, each side's result as given, per form; answers how many there were. */
+  async function finishAll(t: T, kind: "survey" | "fill", res: (side: Side, form: Id<"forms">) => object) {
+    const waiting = (await queued(t)).filter((r: { kind: string }) => r.kind === kind);
+    for (const { id } of waiting) {
+      const r = await claim(t, id);
+      const run = (await t.run((ctx) => ctx.db.get(id)))!;
+      expect(run.version).toBe(run.side === "current" ? "v1" : "v2");
+      await t.mutation(api.shared.runs.finish, { ...r, ...res(run.side!, run.formId) });
+    }
+    return waiting.length;
+  }
+  /** testdata.ts's part: a packet for every schema of each form waiting for data. */
+  async function data(t: T) {
+    for (const e of await t.run((ctx) => ctx.db.query("evaluations").collect()))
+      for (const formId of e.forms.filter((f: Id<"forms">) => e.steps?.[f] === "data")) {
+        const schemas = await t.query(internal.improve.evaluations.needData, { evaluationId: e._id, formId });
+        await t.mutation(internal.improve.evaluations.prepared, { evaluationId: e._id, stage: e.stage!, formId, packets: schemas.map((x: { schema: string }) => ({ schema: x.schema, answers: {}, files: {} })) });
+      }
+  }
+  const read = () => ({ observation: { questions } });
+  async function stage(t: T, fills: (side: Side, form: Id<"forms">) => object) {
+    const surveys = await finishAll(t, "survey", read);
+    await data(t);
+    return { surveys, fills: await finishAll(t, "fill", fills) };
+  }
+  const get = (t: T, id: Id<"evaluations">) => t.run((ctx) => ctx.db.get(id));
+
+  it("screens on 1-5 visible forms, and checks repeats and the current version", async () => {
+    const { t } = await setup();
+    const a = await form(t, "https://jobs.lever.co/acme/1");
+    const h = await form(t, "https://jobs.lever.co/acme/2", true);
+    const ask = (x: object) => t.mutation(internal.improve.evaluations.requestEvaluation, { candidate: "v2", note: "x", forms: [a], repeats: 2, ...x });
+    await expect(ask({ repeats: 1 })).rejects.toThrow(/at least 2/);
+    await expect(ask({ candidate: "v1" })).rejects.toThrow(/current/);
+    await expect(ask({ forms: [h] })).rejects.toThrow(/no such form/);
+    await expect(ask({ forms: [] })).rejects.toThrow(/1 to 5 forms/);
+    const id = await ask({ pr: 7 });
+    expect(await t.run((ctx) => ctx.db.get(id))).toMatchObject({ stage: "screen", forms: [a], pr: 7 });
+  });
+
+  it("stops at the screen when the candidate is worse there, with the text for the pull request", async () => {
+    const { t } = await setup();
+    const a = await form(t, "https://jobs.example.com/acme/1");
+    const id = await t.mutation(internal.improve.evaluations.requestEvaluation, { candidate: "v2", pr: 7, note: "x", forms: [a], repeats: 2 });
+    expect(await stage(t, (side) => side === "candidate" ? { error: "run.ts exited with 1" } : { result: result(1, 1) })).toEqual({ surveys: 2, fills: 4 });
+    expect((await t.query(internal.improve.lab.view, {})).thread.at(-1)!.text).toMatch(new RegExp(`${id}.*not kept at the screen`));
+    expect(await queued(t)).toEqual([]);
+    const e = (await t.query(internal.improve.lab.view, {})).evaluations[0];
+    expect(e).toMatchObject({ status: "done", verdict: { kept: false, reasons: ["screen: worse on pass (mean difference per form -1.000)"] } });
+  });
+
+  it("goes from the screen to every open visible form and the held-out forms, keeps a candidate better at p <= 0.05, and sees the owner's merge", async () => {
+    const { t } = await setup();
+    const forms = [];
+    for (let i = 0; i < 5; i++) forms.push(await form(t, `https://jobs.lever.co/acme/${i}`));
+    const h = await form(t, "https://jobs.lever.co/acme/h", true);
+    await form(t, "https://boards.greenhouse.io/other/1", true); // a system with no visible form: not in the full stage
+    const id = await t.mutation(internal.improve.evaluations.requestEvaluation, { candidate: "v2", pr: 7, note: "better fills", forms: [forms[0]], repeats: 2 });
+    const better = (side: Side) => ({ result: side === "candidate" ? result(1, 1) : result(0, 0.5) });
+    expect(await stage(t, better)).toEqual({ surveys: 2, fills: 4 });
+    expect(await get(t, id)).toMatchObject({ status: "running", stage: "full", forms: [...forms, h] });
+    expect(JSON.stringify((await t.query(internal.improve.lab.view, {})).evaluations)).not.toContain(h); // nor while it runs
+    expect(await stage(t, (side, f) => f === h ? { result: result(1, 1) } : better(side))).toEqual({ surveys: 12, fills: 24 });
+    expect(await get(t, id)).toMatchObject({ status: "done", verdict: { kept: true, reasons: [] } });
+    let v = await t.query(internal.improve.lab.view, {});
+    expect(v.thread.map((m: { text: string }) => m.text).join("\n")).toMatch(/passed the screen[\s\S]*KEPT; labelled kept for the owner to merge/);
+    expect(v.status.current).toBe("v1"); // the owner merges, not the core
+    await t.mutation(internal.improve.lab.setBase, { sha: "m1" }); // the core read the base branch after the owner merged
+    v = await t.query(internal.improve.lab.view, {});
+    expect(v.status.current).toBe("m1");
+    expect(v.thread.at(-1)!.text).toMatch(/base branch moved to m1/);
+    expect(Object.keys(v)).not.toContain("prs"); // pull requests live on GitHub
+    expect(JSON.stringify(v.evaluations)).not.toContain(h); // the held-out form stays hidden
+  });
+
+  it("voids an evaluation when the core fails", async () => {
+    const { t } = await setup();
+    const a = await form(t, "https://jobs.example.com/acme/1");
+    const id = await t.mutation(internal.improve.evaluations.requestEvaluation, { candidate: "v2", note: "y", forms: [a], repeats: 2 });
+    await finishAll(t, "survey", (side) => side === "current" ? { coreError: "checker crashed" } : read());
+    const owner = await t.query(internal.improve.lab.ownerStatus, {});
+    expect(owner.reports.join()).toMatch(/void: the sealed core failed \(run \w+: checker crashed\)/);
+    expect(owner.evaluations.find((e: { _id: string }) => e._id === id)!.status).toBe("void");
+  });
+
+  it("asks for one packet per schema, once, and scores a side that could not be answered zero", async () => {
+    const { t } = await setup();
+    const a = await form(t, "https://jobs.example.com/acme/1");
+    const id = await t.mutation(internal.improve.evaluations.requestEvaluation, { candidate: "v2", note: "y", forms: [a], repeats: 2 });
+    await finishAll(t, "survey", (side) => ({ observation: { questions: side === "current" ? questions : questions.slice(0, 1) } }));
+    const need = await t.query(internal.improve.evaluations.needData, { evaluationId: id, formId: a });
+    expect(need).toHaveLength(2);
+    const mine = need.find((x: { questions: unknown[] }) => x.questions.length === questions.length)!; // only the current side's could be answered
+    const packets = { evaluationId: id, stage: "screen" as const, formId: a, packets: [{ schema: mine.schema, answers: {}, files: {} }] };
+    await t.mutation(internal.improve.evaluations.prepared, packets);
+    await t.mutation(internal.improve.evaluations.prepared, packets); // made twice
+    await t.mutation(internal.improve.evaluations.noData, { evaluationId: id, stage: "screen", formId: a, reason: "late" }); // the data came: nothing to void
+    expect(await finishAll(t, "fill", () => ({ result: result(1, 1) }))).toBe(2);
+    expect(await get(t, id)).toMatchObject({ status: "done", verdict: { kept: false } });
+  });
+
+  it("drops a form both sides found closed, and voids an evaluation whose run died", async () => {
+    const { t } = await setup();
+    const [a, b] = [await form(t, "https://jobs.example.com/acme/1"), await form(t, "https://jobs.example.com/acme/2")];
+    const id = await t.mutation(internal.improve.evaluations.requestEvaluation, { candidate: "v2", note: "y", forms: [a, b], repeats: 2 });
+    await finishAll(t, "survey", (_side, f) => f === a ? { closed: "No longer open." } : read());
+    expect(await get(t, id)).toMatchObject({ stage: "screen", forms: [b], steps: { [b]: "data" } });
+    await data(t);
+    const [fill] = await queued(t);
+    await claim(t, fill.id);
+    await t.run((ctx) => ctx.db.patch(fill.id, { claimedAt: 0 }));
+    await t.mutation(internal.shared.runs.expire, {});
+    expect(await get(t, id)).toMatchObject({ status: "void" });
+  });
+
+  it("runs a trial once, never scored, never serving applicants", async () => {
+    const { t } = await setup();
+    const app = await t.mutation(internal.apply.applicant.track, { url: "https://jobs.example.com/acme/5" });
+    const formId = await t.run(async (ctx) => (await ctx.db.get(app.id))!.formId);
+    await t.run((ctx) => ctx.db.patch(formId, { holdout: false }));
+    const runId = await t.mutation(internal.improve.lab.trial, { version: "v2", kind: "survey", formId });
+    const r = await claim(t, runId);
+    await t.mutation(api.shared.runs.finish, { ...r, observation: { questions } });
+    expect((await t.query(internal.apply.applicant.listApplications, {}))[0].stage).toBe("observing"); // a trial's survey serves no one
+    expect(await t.query(internal.improve.lab.trialObservation, { version: "v2", formId })).toMatchObject({ questions });
+    const ev = await t.query(internal.improve.lab.events, { since: 0 });
+    expect(ev.events.map((e: { text: string }) => e.text).join()).toMatch(new RegExp(`trial survey ${runId} done`));
+  });
+
+  it("marks a visible form closed when a survey says so, but never a held-out one", async () => {
+    const { t } = await setup();
+    const open = await form(t, "https://jobs.example.com/acme/1");
+    const held = await form(t, "https://jobs.example.com/acme/2", true);
+    for (const formId of [open, held]) {
+      const runId = await t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "queued", version: "v1", secret: "s", holdout: formId === held, formId, files: [] }));
+      const r = await claim(t, runId);
+      await t.mutation(api.shared.runs.finish, { ...r, closed: "The job you are looking for is no longer open." });
+    }
+    expect(await t.run(async (ctx) => [(await ctx.db.get(open))!.closed ?? null, (await ctx.db.get(held))!.closed ?? null]))
+      .toEqual(["The job you are looking for is no longer open.", null]);
+  });
+});
+
+describe("the queue", () => {
+  it("starts a box for each run there is room for, and puts a trial whose box died back", async () => {
+    vi.useFakeTimers(); // so that what is scheduled is seen, and never runs
+    try {
+      const { t } = await setup();
+      const a = await form(t, "https://jobs.example.com/acme/1");
+      const trials: Id<"runs">[] = [];
+      for (let i = 0; i < 3; i++) trials.push(await t.mutation(internal.improve.lab.trial, { version: "v2", kind: "survey", formId: a }));
+      const status = () => t.run(async (ctx) => Promise.all(trials.map(async (id) => (await ctx.db.get(id))!.status)));
+      const boxes = () => t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((f) => f.name.startsWith("shared/boxes")).map((f) => (f.args[0] as { id: string }).id));
+      await t.mutation(internal.shared.runs.launch, {});
+      expect(await status()).toEqual(["queued", "queued", "queued"]); // no image, so nothing starts
+      vi.stubEnv("SECRETARY_IMAGE", "secretary:test"); vi.stubEnv("RUN_CONCURRENCY", "2");
+      await t.mutation(internal.shared.runs.launch, {});
+      await t.mutation(internal.shared.runs.launch, {});
+      expect(await status()).toEqual(["running", "running", "queued"]);
+      expect(await boxes()).toEqual(trials.slice(0, 2));
+      const secret = await t.run(async (ctx) => (await ctx.db.get(trials[0]))!.secret);
+      await t.mutation(api.shared.runs.finish, { id: trials[0], secret, observation: { questions } });
+      await t.mutation(internal.shared.runs.launch, {});
+      expect(await boxes()).toEqual(trials);
+
+      await t.mutation(internal.shared.runs.expire, {});
+      expect(await status()).toEqual(["done", "running", "running"]); // recent: left alone
+      await t.run((ctx) => ctx.db.patch(trials[1], { claimedAt: 0 }));
+      await t.mutation(internal.shared.runs.expire, {});
+      expect(await status()).toEqual(["done", "queued", "running"]);
+    } finally { vi.useRealTimers(); vi.unstubAllEnvs(); }
+  });
+});
+
+describe("GitHub and projects", () => {
+  it("keeps how each project may be spoken of", async () => {
+    const { t } = await setup();
+    const project = { name: "Secretary", summary: "s" };
+    await expect(t.mutation(internal.apply.projects.saveProject, { ...project, disclosure: "describe" })).rejects.toThrow(/described/);
+    await t.mutation(internal.apply.projects.saveProject, { ...project, disclosure: "describe", described: "an agentic job application system" });
+    await t.mutation(internal.apply.projects.saveProject, { ...project, summary: "s2", disclosure: "name" });
+    expect(await t.query(internal.apply.projects.projects, {})).toEqual([{ name: "Secretary", repo: null, summary: "s2", disclosure: "name", described: "an agentic job application system" }]);
+  });
+
+  it("reads the applicant's repositories with their token", async () => {
+    const { t } = await setup(), asked: string[] = [];
+    await expect(t.action(internal.apply.projects.repositories, {})).rejects.toThrow(/GITHUB_READ_TOKEN/);
+    vi.stubEnv("GITHUB_READ_TOKEN", "read-only");
+    vi.stubGlobal("fetch", async (url: string, o: { headers: { authorization: string } }) => { asked.push(o.headers.authorization);
+      return Response.json([{ full_name: "ada/engine", private: true, description: null, language: "TypeScript", pushed_at: "2026-12-01T00:00:00Z", stargazers_count: 0, html_url: "u" }]); });
+    try {
+      expect(await t.action(internal.apply.projects.repositories, {})).toMatchObject({ repositories: [{ repo: "ada/engine", private: true }] });
+      expect(asked).toEqual(["Bearer read-only"]);
+    } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); }
+  });
+});

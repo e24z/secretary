@@ -1,0 +1,175 @@
+// Research sessions: one short-lived researcher on one incident (incidents.ts). Once a minute (`tidy`), if
+// it has its GitHub App (RESEARCHER_APP_KEY) and while fewer than RESEARCH_SESSIONS are running, the core picks the
+// incident at the top of the queue (one an application waits on, then the oldest) that has no session and is not
+// resting. The session runs in a box of its own (src/session.ts) and reaches the core at researcher.ts. It ends when
+// the researcher stops, when its spending limit (SESSION_USD, counted by pi), the day's (RESEARCH_DAY_USD, shared/costs.ts) or
+// time limit (SESSION_MIN) is reached, or when its box stops reporting; the box sees that it ended, keeps its files
+// here, and closes. After each session the incident rests, longer each time, so one form nobody can fix does not take
+// everything; a new version reading the form, or the listing closing, ends the incident.
+import { ofSession, researchLeft } from "../shared/costs";
+import { ConvexError, v } from "convex/values";
+import { internalMutation, internalQuery, mutation, type MutationCtx, type QueryCtx } from "../shared/functions";
+import { internal } from "../_generated/api";
+import type { Doc, Id } from "../_generated/dataModel";
+import { byNeed, isPrivate } from "./incidents";
+import { currentVersion, post, randomToken } from "../shared/lib";
+
+const REST_MS = 20 * 60_000, REST_MAX_MS = 24 * 3_600_000;
+const WORTHWHILE_USD = 1; // with less than this left of the day's limit, a session would end before it got anywhere
+const tokens = v.object({ input: v.number(), cached: v.number(), output: v.number() });
+
+const running = (ctx: QueryCtx) => ctx.db.query("research").withIndex("by_status", (q) => q.eq("status", "running")).collect();
+
+/** Candidates ordered by the same priority used by the claim mutation, leaving out those resting. */
+async function candidates(ctx: QueryCtx, now: Doc<"research">[]) {
+  const busy = new Set<string>(now.map((s) => s.incidentId));
+  for (const status of ["queued", "running"] as const)
+    for (const e of await ctx.db.query("evaluations").withIndex("by_status", (q) => q.eq("status", status)).collect())
+      if (e.incidentId) busy.add(e.incidentId);
+  const base = await currentVersion(ctx).catch(() => null);
+  const open = (await ctx.db.query("incidents").withIndex("by_status", (q) => q.eq("status", "open")).collect())
+    .filter((i) => !busy.has(i._id));
+  const eligible = [];
+  for (const { inc } of await byNeed(ctx, open)) {
+    const form = (await ctx.db.get(inc.formId))!;
+    if (form.closed || inc.restUntil !== undefined) continue; // resting, until `tidy` ends it
+    if (inc.kind === "fill") {
+      const evaluations = await ctx.db.query("evaluations").withIndex("by_incident", (q) => q.eq("incidentId", inc._id)).collect();
+      if (evaluations.some((e) => e.status === "done" && e.current === base && e.verdict?.kept && e._creationTime >= (inc.lastFailureAt ?? inc._creationTime))) continue;
+    }
+    eligible.push({ inc, form });
+  }
+  return eligible;
+}
+
+/** Start a session, in its box, on the incident at the top of the queue, if fewer than `max` are running and one is ready. */
+export async function start(ctx: MutationCtx, max: number) {
+  const now = await running(ctx);
+  if (now.length >= max) return null;
+  const left = await researchLeft(ctx);
+  if (left < WORTHWHILE_USD) return null; // the day's limit
+  const [top] = await candidates(ctx, now);
+  if (!top) return null;
+  const { inc, form } = top, secret = randomToken();
+  const id = await ctx.db.insert("research", { incidentId: inc._id, status: "running", heartbeat: Date.now(), costUsd: 0, tokens: { input: 0, cached: 0, output: 0 },
+    secret, limitUsd: Math.min(Number(process.env.SESSION_USD ?? 5), left), until: Date.now() + Number(process.env.SESSION_MIN ?? 90) * 60_000, files: [] });
+  await ctx.db.patch("incidents", inc._id, { sessions: (inc.sessions ?? 0) + 1 });
+  await post(ctx, "core", `Research session ${id} started on incident ${inc._id} (${form.url}).`);
+  if (process.env.SECRETARY_IMAGE) await ctx.scheduler.runAfter(0, internal.shared.boxes.session, { id, secret, version: await currentVersion(ctx) });
+  return { id, secret };
+}
+
+/** The session's incident, as the researcher sees it: public facts only, and what earlier sessions on it reported. */
+export async function brief(ctx: QueryCtx, s: Doc<"research">) {
+  const inc = (await ctx.db.get(s.incidentId))!;
+  const form = (await ctx.db.get(inc.formId))!;
+  const earlier = (await ctx.db.query("research").withIndex("by_incident", (q) => q.eq("incidentId", inc._id)).collect())
+    .filter((x) => x._id !== s._id).map((x) => ({ id: x._id, endedAt: x.endedAt, costUsd: x.costUsd, outcome: x.outcome }));
+  return { id: s._id, incident: inc._id, status: inc.status, kind: inc.kind ?? "survey", formId: inc.formId, url: form.url, system: form.system, private: await isPrivate(ctx, inc), issue: inc.issue ?? null,
+    problem: inc.problem, failingVersion: inc.version, failures: inc.failures, earlierSessions: earlier };
+}
+
+/** The running session a token (`<id>.<secret>`) belongs to, with its brief, its spend and its limits; null for any other. */
+export const byToken = internalQuery({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    const [id, secret] = token.split("."), known = ctx.db.normalizeId("research", id);
+    const s = known && (await ctx.db.get(known));
+    if (!s || !secret || s.secret !== secret || s.status !== "running") return null;
+    return { ...(await brief(ctx, s)), spentUsd: Number(s.costUsd.toFixed(3)), limitUsd: s.limitUsd, endsAt: new Date(s.until!).toISOString() };
+  },
+});
+
+/** What pi has counted so far. The spending limit ends the session. */
+export const spent = internalMutation({
+  args: { id: v.id("research"), costUsd: v.number(), tokens },
+  handler: async (ctx, { id, ...spend }) => {
+    const s = (await ctx.db.get(id))!;
+    if (s.status !== "running") return;
+    if (spend.costUsd >= s.limitUsd!) return end(ctx, s, `spending limit ($${s.limitUsd!.toFixed(2)}) reached`, spend);
+    await ctx.db.patch("research", id, spend);
+    if (await researchLeft(ctx) <= 0) await end(ctx, s, "the day's spending limit reached", spend);
+  },
+});
+
+/** The researcher stopped, with its summary. */
+export const stop = internalMutation({
+  args: { id: v.id("research"), summary: v.string() },
+  handler: async (ctx, { id, summary }) => {
+    const s = (await ctx.db.get(id))!;
+    if (s.status === "running") await end(ctx, s, `stopped: ${summary}`);
+  },
+});
+
+export const files = internalQuery({
+  args: { id: v.id("research") },
+  handler: async (ctx, { id }) => Promise.all(((await ctx.db.get(id))?.files ?? []).map(async (f) => ({ name: f.name, url: await ctx.storage.getUrl(f.storageId) }))),
+});
+
+// ---- For the session's box, which holds the session's secret. ----
+
+const box = { id: v.id("research"), secret: v.string() };
+async function boxAuth(ctx: QueryCtx, { id, secret }: { id: Id<"research">; secret: string }) {
+  const s = await ctx.db.get(id);
+  if (!s?.secret || s.secret !== secret) throw new ConvexError("bad session secret");
+  return s;
+}
+
+/** The box is alive. Answers whether its session still runs. */
+export const heartbeat = mutation({
+  args: box,
+  handler: async (ctx, args) => {
+    const s = await boxAuth(ctx, args);
+    if (s.status === "running") await ctx.db.patch("research", s._id, { heartbeat: Date.now() });
+    return s.status === "running";
+  },
+});
+
+export const uploadUrl = mutation({
+  args: box,
+  handler: async (ctx, args) => { await boxAuth(ctx, args); return ctx.storage.generateUploadUrl(); },
+});
+
+/** Files are only added, also after the session ended: its box keeps its log and recording last. */
+export const addFile = mutation({
+  args: { ...box, name: v.string(), storageId: v.id("_storage") },
+  handler: async (ctx, { name, storageId, ...args }) => {
+    const s = await boxAuth(ctx, args);
+    await ctx.db.patch("research", s._id, { files: [...(s.files ?? []), { name, storageId }] });
+  },
+});
+
+/** The researcher's program ended without the researcher stopping. */
+export const finish = mutation({
+  args: { ...box, outcome: v.string() },
+  handler: async (ctx, { outcome, ...args }) => {
+    const s = await boxAuth(ctx, args);
+    if (s.status === "running") await end(ctx, s, outcome);
+  },
+});
+
+async function end(ctx: MutationCtx, s: Doc<"research">, outcome: string, spend?: { costUsd: number; tokens: Doc<"research">["tokens"] }) {
+  await ctx.db.patch("research", s._id, { status: "ended", endedAt: Date.now(), outcome, ...spend });
+  await ofSession(ctx, { ...s, ...spend });
+  const inc = (await ctx.db.get(s.incidentId))!;
+  const rest = Math.min(REST_MAX_MS, REST_MS * 2 ** Math.max(0, (inc.sessions ?? 1) - 1));
+  if (inc.status !== "closed") await ctx.db.patch("incidents", inc._id, { restUntil: Date.now() + rest });
+  await post(ctx, "core", `Research session ${s._id} on incident ${inc._id} ended ($${(spend?.costUsd ?? s.costUsd).toFixed(2)}): ${outcome.slice(0, 500)}`);
+}
+
+const SILENT_MS = 3 * 60_000; // a session reports every 30 seconds
+
+/** What time alone changes: a session past its time limit, or whose box stopped reporting, ends; an incident whose rest
+ * is over can have its next session; and sessions start while there is room. */
+export const tidy = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    for (const s of await running(ctx)) {
+      if (Date.now() > (s.until ?? 0)) await end(ctx, s, "time limit reached");
+      else if (s.heartbeat < Date.now() - SILENT_MS) await end(ctx, s, "stopped reporting");
+    }
+    for (const i of await ctx.db.query("incidents").withIndex("by_status", (q) => q.eq("status", "open")).collect())
+      if (i.restUntil !== undefined && i.restUntil <= Date.now()) await ctx.db.patch("incidents", i._id, { restUntil: undefined });
+    if (process.env.SECRETARY_IMAGE && process.env.RESEARCHER_APP_KEY) while (await start(ctx, Number(process.env.RESEARCH_SESSIONS ?? 1)));
+  },
+});

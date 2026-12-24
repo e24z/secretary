@@ -1,0 +1,180 @@
+// Run with: node --import tsx --test workspace/greenhouse.test.ts
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { test } from "node:test";
+import { chromium, type Page } from "playwright-core";
+import { check, runReaders } from "../src/checker";
+import { observationProblems } from "../convex/shared/types";
+import { adaptGreenhouseQuestions, observeGreenhouseAttachments } from "./greenhouse";
+import { fillGreenhouseForm, surveyGreenhouseForm } from "./greenhouse-form";
+import type { Question } from "./readers";
+
+async function withPage(run: (page: Page) => Promise<void>) {
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  try { await run(await browser.newPage()); } finally { await browser.close(); }
+}
+
+const city: Question = { key: "location_city", label: "Location (City)", kind: "select", required: true,
+  options: [], locator: "#candidate-location", reader: "return '';" };
+const resume: Question = { key: "resume", label: "Resume/CV", kind: "file", required: true,
+  locator: "#resume", reader: "return readFiles(page.locator('#resume'));" };
+
+test("Greenhouse location exposes open text and reads only the committed city", () => withPage(async page => {
+  await page.setContent('<div class="select__control"><input id="candidate-location" role="combobox"></div>');
+  const questions = await adaptGreenhouseQuestions(page, [city]);
+  assert.deepEqual(observationProblems([city]), ["location_city: needs options"]);
+  assert.deepEqual(observationProblems(questions), []);
+  assert.equal(questions[0].kind, "text");
+  assert.equal(questions[0].options, undefined);
+  assert.equal(questions[0].required, true);
+
+  await page.locator(city.locator).fill("Paris");
+  const before = await runReaders(page, questions);
+  assert.deepEqual(before.location_city, { ok: true, value: "" });
+  await page.locator(".select__control").evaluate(el => {
+    const value = document.createElement("div");
+    value.className = "select__single-value";
+    value.textContent = "Paris, Île-de-France, France";
+    el.append(value);
+  });
+  const result = await check(page, questions, { location_city: "Paris, Île-de-France, France" }, before);
+  assert.equal(result.pass, 1);
+  assert.equal(result.unobservedControls, 0);
+}));
+
+test("Greenhouse file reads actual bytes only after the site confirms the attachment", () => withPage(async page => {
+  await page.route("https://example.test/", route => route.fulfill({ contentType: "text/html", body: `
+    <div id="upload-label-resume">Resume/CV</div>
+    <div class="file-upload" aria-labelledby="upload-label-resume" style="min-height: 20px"><input type="file" id="resume"></div>
+    <script>
+      const group = document.querySelector('.file-upload');
+      const input = group.querySelector('input');
+      input.addEventListener('change', () => input.remove());
+      window.confirmUpload = () => { group.innerHTML = '<div class="file-upload__filename"><p>test.pdf</p></div>'; };
+    </script>` }));
+  await page.goto("https://example.test/");
+  const questions = await adaptGreenhouseQuestions(page, [resume]);
+  const before = await runReaders(page, questions);
+  assert.deepEqual(before.resume, { ok: true, value: [] });
+  await observeGreenhouseAttachments(page);
+
+  // A rendered filename on its own is not evidence that these bytes were uploaded.
+  await page.evaluate("confirmUpload()");
+  assert.deepEqual((await runReaders(page, questions)).resume, before.resume);
+  await page.reload();
+  await observeGreenhouseAttachments(page);
+
+  const bytes = Buffer.from("fixture document contents");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  await page.locator(resume.locator).setInputFiles({ name: "test.pdf", mimeType: "application/pdf", buffer: bytes });
+  assert.equal(await page.locator(resume.locator).count(), 0);
+  assert.deepEqual((await runReaders(page, questions)).resume, before.resume);
+  await page.evaluate("confirmUpload()");
+  assert.deepEqual((await runReaders(page, questions)).resume, { ok: true, value: [{ name: "test.pdf", sha256 }] });
+  const result = await check(page, questions, { resume: { file: "test.pdf", sha256 } }, before);
+  assert.equal(result.pass, 1);
+  assert.equal(result.unobservedControls, 0);
+  const wrong = await check(page, questions, { resume: { file: "test.pdf", sha256: "wrong" } }, before);
+  assert.equal(wrong.statuses.resume, "mismatch");
+
+  await page.evaluate("confirmUpload()"); // replace the node with another of the same name
+  assert.deepEqual((await runReaders(page, questions)).resume, before.resume);
+}));
+
+const flatForm = `
+<form id="application-form" class="application--form"><div class="application--questions">
+  <label for="first_name">First Name*</label><input id="first_name" aria-required="true">
+  <fieldset class="phone-input"><div class="phone-input__country">
+    <label for="country">Country*</label><div class="select-shell"><div class="select__control">
+      <input id="country" class="select__input" role="combobox" aria-expanded="false" aria-required="true">
+    </div></div></div>
+    <label for="phone">Phone*</label><input id="phone" type="tel" aria-required="true">
+  </fieldset>
+  <label for="candidate-location">Location (City)*</label><div class="select-shell"><div class="select__control">
+    <input id="candidate-location" class="select__input" role="combobox" aria-expanded="false" aria-required="true">
+  </div></div>
+  <label for="optional">Optional</label><textarea id="optional"></textarea>
+  <button type="submit">Submit</button>
+</div></form>
+<div hidden role="listbox"><div role="option">Montréal, Québec, Canada</div></div>
+<script>
+(() => {
+  window.submitted = false;
+  document.querySelector('form').addEventListener('submit', event => { window.submitted = true; event.preventDefault(); });
+  const city = document.querySelector('#candidate-location');
+  const phone = document.querySelector('#phone');
+  const country = document.querySelector('#country');
+  const menu = box => document.getElementById('react-select-' + box.id + '-listbox');
+  function close(box) { menu(box)?.remove(); box.setAttribute('aria-expanded', 'false'); }
+  function commit(box, value) {
+    const control = box.closest('.select__control');
+    control.querySelector('.select__single-value')?.remove();
+    const text = document.createElement('span');
+    text.className = 'select__single-value';
+    text.innerHTML = value;
+    control.prepend(text);
+    box.value = '';
+    close(box);
+  }
+  function open(box, rows) {
+    close(box);
+    const list = document.createElement('div');
+    list.id = 'react-select-' + box.id + '-listbox';
+    list.setAttribute('role','listbox');
+    for (const [label, result] of rows) {
+      const option = document.createElement('div');
+      option.setAttribute('role','option');
+      option.innerHTML = label;
+      option.addEventListener('click', () => commit(box, result));
+      list.append(option);
+    }
+    box.closest('.select-shell').append(list);
+    box.setAttribute('aria-expanded', 'true');
+  }
+  country.addEventListener('click', () => open(country, [
+    ['<i class="iti__flag iti__ca"></i>Canada +1', '<i class="iti__flag iti__ca"></i>+1'],
+    ['<i class="iti__flag iti__us"></i>United States +1', '<i class="iti__flag iti__us"></i>+1']
+  ]));
+  country.addEventListener('keyup', e => { if (e.key === 'Escape') close(country); });
+  phone.addEventListener('input', () => {
+    phone.value = phone.value.replace(/^([0-9]{3})([0-9]{4})$/, '$1-$2');
+    commit(country, '<i class="iti__flag iti__us"></i>+1');
+  });
+  city.addEventListener('keyup', () => {
+    const query = city.value;
+    if (!query) return;
+    setTimeout(() => {
+      if (query !== city.value) return;
+      const label = query.startsWith('Montréal') ? 'Montréal, Québec, Canada' : 'Reykjavík, Iceland';
+      open(city, [[label, label]]);
+    }, 60);
+  });
+})();
+</script>`;
+
+test('Greenhouse surveys a flat form and fills the scoped city and country after phone auto-detection', () => withPage(async page => {
+  await page.setContent(flatForm);
+  const questions = await surveyGreenhouseForm(page);
+  assert.ok(questions);
+  assert.deepEqual(observationProblems(questions), []);
+  assert.deepEqual(questions.map(q => q.key), ['first_name', 'phone_country', 'phone', 'location_city', 'optional']);
+  assert.deepEqual(questions.find(q => q.key === 'phone_country')?.options, ['Canada +1', 'United States +1']);
+  await page.setContent(flatForm);
+  const before = await runReaders(page, questions);
+  assert.deepEqual(before.phone_country, { ok: true, value: '' });
+  const packet = { first_name: 'Sample', phone: '5550100', phone_country: 'Canada +1', location_city: 'Montréal, Québec, Canada' };
+  assert.deepEqual(await fillGreenhouseForm(page, questions, packet, {}), { unfilled: [] });
+  const result = await check(page, questions, packet, before);
+  assert.equal(result.pass, 1);
+  assert.equal(result.unobservedControls, 0);
+  assert.equal(result.unpreparedRequired, 0);
+  assert.equal(await page.locator('#phone').inputValue(), '555-0100');
+  assert.equal(await page.evaluate('window.submitted'), false);
+}));
+
+test('Greenhouse leaves an unfamiliar form to the agent before touching its controls', () => withPage(async page => {
+  await page.setContent(flatForm.replace('<textarea id="optional"></textarea>', '<select id="optional"></select>'));
+  assert.equal(await surveyGreenhouseForm(page), null);
+  assert.equal(await fillGreenhouseForm(page, [city], { location_city: 'Montréal, Québec, Canada' }, {}), null);
+  assert.equal(await page.locator('#candidate-location').inputValue(), '');
+}));

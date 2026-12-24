@@ -1,0 +1,14 @@
+{
+  "survey": {
+    "model": "gpt-6.2-sol",
+    "reasoning": "medium"
+  },
+  "fill": {
+    "model": "gpt-6-luna",
+    "reasoning": "medium"
+  },
+  "research": {
+    "model": "gpt-6.2-sol",
+    "reasoning": "high"
+  }
+}
