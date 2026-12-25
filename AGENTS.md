@@ -115,8 +115,7 @@ and its issues, comments, pull requests and merges carry the app's name.
    openssl pkcs8 -topk8 -nocrypt -in <the .pem file> | npx convex env set RESEARCHER_APP_KEY
    ```
 
-`npx convex run improve/incidents:queue` lists the incidents its sessions choose from.
-`npx convex run improve/discovery:practise '{"url": "…"}'` reads a form now, without waiting for the daily search; if it can't be read, that is an incident. Each session's log, conversation and video are kept
+`npx convex run improve/incidents:queue` lists the incidents its sessions choose from. Each session's log, conversation and video are kept
 in Convex.
 
 ## Optional settings
