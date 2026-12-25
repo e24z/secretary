@@ -40,6 +40,7 @@ it("keeps the applicant's profile, and tracks an application", async () => {
   await t.mutation(internal.improve.lab.setBase, { sha: "v1" });
   const tracked = await call("track_application", { url: "https://jobs.example.com/acme/1" });
   expect(tracked.error, tracked.text).toBe(false);
+  expect(JSON.parse(tracked.text).next).toMatch(/recurring check of list_applications/); // an agent shown only results still learns how it goes
   expect(JSON.parse((await call("list_applications")).text)).toMatchObject([{ stage: "observing" }]);
 });
 

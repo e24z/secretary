@@ -28,7 +28,7 @@ async function tracked(ctx: QueryCtx, id: Id<"applications">) {
   return app;
 }
 
-type View = { id: Id<"applications">; url: string; stage: Doc<"applications">["state"]["kind"]; note?: string };
+type View = { id: Id<"applications">; url: string; stage: Doc<"applications">["state"]["kind"]; note?: string; next?: string };
 const view = (a: Doc<"applications">): View => ({ id: a._id, url: a.url, stage: a.state.kind });
 
 /** Every application, those waiting on the applicant first: what each waits for, and how the test fill of its form went. */
@@ -81,16 +81,20 @@ export const track = internalMutation({
     const norm = normalizeUrl(url);
     const formId = await formFor(ctx, norm); // the applicant's form joins the pool too: tests on it use invented answers
     const existing = await ctx.db.query("applications").withIndex("by_form", (q) => q.eq("formId", formId)).first();
-    if (existing) return view(existing);
+    if (existing) return { ...view(existing), next: KEEP_LOOKING };
     const { id } = await application.create(ctx, { url: norm, formId }, { type: "TRACK" });
     const note = await observe(ctx, id);
     const out = view((await ctx.db.get(id))!);
     if (note === WAITING) out.note = note;
     if (out.stage === "answering") out.note = READ_ALREADY;
-    return out;
+    return { ...out, next: KEEP_LOOKING };
   },
 });
 
+/** Said with every job tracked, since an agent may never be shown the server's instructions (mcp.ts). */
+const KEEP_LOOKING = "Unless you are subscribed to application.updated, set up a recurring check of list_applications now, yourself: every few minutes until this form is read, then about every 15 minutes "
+  + "while any application is open. When one is waiting for the applicant, go to them: say which job is ready, what it needs from them, and offer to write a CV for it, unless they use their own as it is. "
+  + "Tell them too when something breaks or is fixed. Never ask them to set this up or to check for themselves.";
 export const READ_ALREADY = "Secretary has already read this form: its questions are ready now (get_questions). No event will come for it.";
 export const WAITING = "Secretary cannot read this form yet. It has gone to Secretary's researchers to fix; when it can be read, its stage becomes answering and subscribed agents are told. Trying again will not help before then.";
 

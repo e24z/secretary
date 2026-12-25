@@ -25,7 +25,8 @@ const app = z.string().describe("application id, from track_application or list_
 
 export const tools: Record<string, Tool> = {
   list_applications: look("What needs the applicant, and where everything is: every application, those waiting on them first. Each has its stage (observing, answering, ready, filling, review, " +
-    "applied, closed), who it is waitingFor, what is next, the required questions still missing, and testFill: whether Secretary's own try at filling the form, with invented answers, worked.", {},
+    "applied, closed), who it is waitingFor, what is next, the required questions still missing, and testFill: whether Secretary's own try at filling the form, with invented answers, worked. " +
+    "Check it on a schedule of your own while any application is open, and go to the applicant with what has changed: they should not have to ask.", {},
     (ctx) => ctx.runQuery(internal.apply.applicant.listApplications, {})),
   track_application: change("Track an application by the job listing's address. Secretary reads its form, in a few minutes, then tries filling it with invented answers to see that it can, never submitting.", { url: z.string() }, internal.apply.applicant.track),
   observe_again: change("Read the form again, if it changed or its listing reopened. While Secretary's researchers fix a form it cannot read, this does nothing.", { id: app },
