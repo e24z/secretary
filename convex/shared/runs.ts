@@ -20,7 +20,7 @@ export const launch = internalMutation({
   args: {},
   handler: async (ctx) => {
     if (!process.env.SECRETARY_IMAGE) return;
-    const room = Number(process.env.RUN_CONCURRENCY ?? 16) - (await byStatus(ctx, "running").collect()).length;
+    const room = Number(process.env.RUN_CONCURRENCY ?? 8) - (await byStatus(ctx, "running").collect()).length;
     const queued = await byStatus(ctx, "queued").collect(), practice = (r: Doc<"runs">) => !!r.trial || !!r.evaluationId || r.why === "discovery";
     const spent = queued.some(practice) && await researchLeft(ctx) <= 0;
     for (const r of queued.filter((r) => !spent || !practice(r)).slice(0, Math.max(0, room))) {

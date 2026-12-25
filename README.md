@@ -81,10 +81,10 @@ agent's attempts. The third passed, and a person merged it, as was the rule then
 
 ## Design choices
 
-- **Convex and Modal are the only places it runs.** Convex holds the data and starts the work. Each survey, fill or
-  research session gets a fresh Modal sandbox with its own Chrome.
+- **Convex and E2B are the only places it runs.** Convex holds the data and starts the work. Each survey, fill or
+  research session gets a fresh E2B sandbox with its own Chrome.
 - **The repository is nearly the sandbox image.** `src/` is the fixed part, and `workspace/` is added at the version being run.
-- **No model key is inside a sandbox.** Modal adds it to requests on their way out.
+- **No model key is inside a sandbox.** E2B adds it to requests on their way out.
 - **A fill with a real person's answers has a restricted network.** It can reach the form's own site, the hosts that the form
   used when it was surveyed with nobody's data, and Secretary's records. A host the page itself uses could still receive data.
 - **Everything has a cost attached**: each model call and sandbox is recorded with what set it off. Getting better stops at $10 in any
@@ -117,13 +117,13 @@ To follow a failure instead: `convex/improve/incidents.ts`, `research.ts`, `eval
 
 ## Run your own
 
-Each copy works for one person, on their own accounts: your CV and answers stay in your Convex deployment. You need Node 22,
-[uv](https://docs.astral.sh/uv/), [Convex](https://convex.dev) and [Modal](https://modal.com) accounts, a model, and an agent
+Each copy works for one person, on their own accounts: your CV and answers stay in your Convex deployment. You need Node 22.19 or later,
+[Convex](https://convex.dev) and [E2B](https://e2b.dev) accounts, a model, and an agent
 that can use MCP servers.
 
 **The easiest way is to let a coding agent do it.** Open Claude Code or Codex on your computer and say: "Clone
 github.com/e24z/secretary, read AGENTS.md and set up my own copy." The steps are in [`AGENTS.md`](AGENTS.md), and you can follow them yourself too. You will be asked to sign in,
-make a few accounts and enter their keys. Modal asks for a card, and both it and the model charge for what you use.
+make a few accounts and enter their keys. E2B starts you with free credit; the model charges for what you use.
 
 It starts with a repository of your own, because Secretary runs `workspace/` from your `main`, and each form that fails becomes an
 issue there. Keep it private unless you want people to see it working. If it is public, the issue for a form you are applying

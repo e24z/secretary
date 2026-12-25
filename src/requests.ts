@@ -1,6 +1,6 @@
 // Writes down every request the browser makes, on every tab, frame and worker, and stops none of them.
 // The list from a form's survey, made with nobody's data, decides which sites an applicant's fill may reach
-// (convex/shared/reach.ts); Modal holds the fill to it. So code a model wrote cannot send answers somewhere new.
+// (convex/shared/reach.ts); E2B holds the fill to it. So code a model wrote cannot send answers somewhere new.
 
 export interface SeenRequest { method: string; url: string; navigation: boolean; postData?: string }
 

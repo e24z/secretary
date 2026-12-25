@@ -1,5 +1,5 @@
 # Secretary's box. Every survey, fill and research session runs in one: this fixed part, plus workspace/ at the version it runs, which is
-# added when the box starts (convex/shared/boxes.ts). Built and published to Modal by `npm run image` (src/image.py).
+# added when the box starts (convex/shared/boxes.ts). Built on E2B by `npm run image` (src/image.ts).
 FROM node:22-bookworm
 
 # Chrome on a virtual display, recorded by ffmpeg, seen and driven by the applicant through noVNC.

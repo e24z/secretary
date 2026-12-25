@@ -43,9 +43,9 @@ each step is for. They sign in, make accounts and enter keys; you never ask for 
 them the command to run in their own terminal: `npx convex env set NAME`, with no value, asks for it. `npx convex env list --names-only`
 shows what is already set, so you can pick up where an earlier attempt stopped.
 
-Before starting, tell them what they need: Node 22 or later, [uv](https://docs.astral.sh/uv/), the GitHub CLI signed in, and accounts with
-[Convex](https://convex.dev), [Modal](https://modal.com) (which asks for a card) and a model provider. Modal and the model
-cost money as they are used: suggest they set a budget in each.
+Before starting, tell them what they need: Node 22.19 or later, the GitHub CLI signed in, and accounts with
+[Convex](https://convex.dev), [E2B](https://e2b.dev) and a model provider. E2B's free plan comes with $100 of credit, once, and stops when
+it is used up unless they add a card. The model costs money as it is used: suggest they set a budget there.
 
 1. **Their own repository, private unless they want it seen.** Secretary runs `workspace/` from its `main`, and writes an issue there
    for each form it can't handle. Not a fork: a fork of a public repository can't be private.
@@ -69,8 +69,7 @@ cost money as they are used: suggest they set a budget in each.
 5. **The model.** Any endpoint with OpenAI's Responses and Chat Completions APIs. Set `INFERENCE_BASE_URL` (OpenAI's is
    `https://api.openai.com/v1`); they set `INFERENCE_API_KEY`. The endpoint must have the models named in
    `workspace/config.json`. To use others, change them there and push to `main`, and set `TESTDATA_MODEL` too.
-6. **Modal.** They sign in with `uvx modal token new`, which opens a browser, then make a second token in Modal's settings and
-   set it as `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`.
+6. **E2B.** They make an API key in [its console](https://console.e2b.dev) and set it as `E2B_API_KEY`.
 7. **The image**, last, because nothing starts until it is set. Commit any changes first. This takes several minutes, and prints the name to set.
    ```bash
    npm run image
@@ -128,9 +127,9 @@ Set with `npx convex env set`.
 | `GITHUB_READ_TOKEN` | Lets their agent read their own projects on GitHub, for CVs: a fine-grained token with Contents and Metadata, read only |
 | `PUBLIC_URL` | A domain of their own that passes `/review`, `/review/ping` and `/upload` on to the deployment |
 | `TESTDATA_MODEL` | The model that invents test applicants |
-| `RUN_CONCURRENCY` | Surveys and fills at once (16) |
+| `RUN_CONCURRENCY` | Surveys and fills at once (8; E2B's free plan allows 10 sandboxes, research sessions and open reviews included) |
 | `RESEARCH_SESSIONS` | Research sessions at once (3; 0 stops them) |
-| `SESSION_USD`, `SESSION_MIN` | The most one session may spend ($5) and last (90 minutes) |
+| `SESSION_USD`, `SESSION_MIN` | The most one session may spend ($5) and last (50 minutes; a sandbox lasts 60) |
 | `RESEARCH_DAY_USD` | The most research may spend in any 24 hours, in dollars (10). Their agent can say how much is left: `get_spending` |
 
 <!-- BEGIN:convex-agent-rules -->

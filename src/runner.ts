@@ -1,4 +1,4 @@
-// The runner. Does one survey or fill, in its Modal sandbox (convex/shared/boxes.ts, src/start.sh).
+// The runner. Does one survey or fill, in its E2B sandbox (convex/shared/boxes.ts, src/start.sh).
 //
 // It holds the run's secret; the researcher's code never does. Its part of every run:
 //   1. fetch the run's spec (its version of the researcher's side is already here, as workspace/);

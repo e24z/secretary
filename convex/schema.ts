@@ -125,7 +125,7 @@ export default defineSchema({
     .index("by_review", ["state.token"])
     .index("by_state_until", ["state.kind", "state.until"]),
 
-  // One survey or fill, in a box of its own on Modal (shared/boxes.ts).
+  // One survey or fill, in a box of its own on E2B (shared/boxes.ts).
   runs: defineTable({
     kind: runKind,
     status: v.union(v.literal("queued"), v.literal("running"), v.literal("done"), v.literal("failed")),

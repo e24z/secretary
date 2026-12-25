@@ -64,7 +64,7 @@ it("fills through the contract, with none of the box's secrets; the checker scor
   expect(first).toContain("How to read a form. Use before filling any form.");
   expect(first).not.toContain("Read the snapshot first.");
   const shell = JSON.stringify(requests[3].input);
-  expect(shell).toContain("INFERENCE_API_KEY=added-by-modal");
+  expect(shell).toContain("INFERENCE_API_KEY=added-on-the-way-out");
   expect(shell).not.toMatch(/sk-secret|run-secret/);
   expect(log.filter((e) => e.tool).map((e) => e.tool)).toEqual(["snapshot", "playwright", "bash", "finish"]);
 

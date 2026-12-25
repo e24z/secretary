@@ -58,7 +58,7 @@ export async function start(ctx: MutationCtx, max: number) {
   if ((await ctx.db.query("research").order("desc").take(10)).some((s) => !s.incidentId && (s.endedAt ?? 0) > Date.now() - REST_MS)) return null;
   const secret = randomToken();
   const id = await ctx.db.insert("research", { status: "running", heartbeat: Date.now(), costUsd: 0, tokens: { input: 0, cached: 0, output: 0 },
-    secret, limitUsd: Math.min(Number(process.env.SESSION_USD ?? 5), left), until: Date.now() + Number(process.env.SESSION_MIN ?? 90) * 60_000, files: [] });
+    secret, limitUsd: Math.min(Number(process.env.SESSION_USD ?? 5), left), until: Date.now() + Number(process.env.SESSION_MIN ?? 50) * 60_000, files: [] });
   await post(ctx, "core", `Research session ${id} started: ${nameOf(id)}.`);
   if (process.env.SECRETARY_IMAGE) await ctx.scheduler.runAfter(0, internal.shared.boxes.session, { id, secret, version: await currentVersion(ctx) });
   return { id, secret };
