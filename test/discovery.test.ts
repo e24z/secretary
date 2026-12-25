@@ -44,3 +44,20 @@ it("atomically queues an applicant-free survey only once, respecting the daily l
     expect(run.holdout).toBe(state.forms.find((f) => f._id === run.formId)!.holdout);
   }
 });
+
+it("queues a form the owner names, new or known, whatever the limits, and once at a time", async () => {
+  const t = convexTest(schema, modules);
+  register(t);
+  await t.mutation(internal.improve.lab.setBase, { sha: "main" });
+  vi.stubEnv("RESEARCH_SESSIONS", "0");
+  await t.mutation(internal.improve.lab.addForm, { url }); // in the pool, never read
+  for (const n of ["", "4", "5"]) expect(await t.mutation(internal.improve.discovery.practise, { url: `${url}${n}` })).toBe("queued");
+  expect(await t.mutation(internal.improve.discovery.practise, { url })).toBe("already queued");
+  const { runs, forms } = await t.run(async (ctx) => ({ runs: await ctx.db.query("runs").collect(), forms: await ctx.db.query("forms").collect() }));
+  expect(forms).toHaveLength(3);
+  expect(runs).toHaveLength(3);
+  for (const run of runs) {
+    expect(run).toMatchObject({ kind: "survey", version: "main", status: "queued", holdout: forms.find((f) => f._id === run.formId)!.holdout });
+    expect(run.trial).toBeUndefined(); // a trial's failure would open no incident
+  }
+});
