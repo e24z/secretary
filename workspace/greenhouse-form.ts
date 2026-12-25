@@ -16,11 +16,14 @@ const group = (id: string) => `.file-upload[aria-labelledby="upload-label-${id}"
 type Field = { id: string; label: string; kind: Question["kind"]; required: boolean };
 const selector = (field: Field) => field.kind === "file" ? group(field.id) : `#${field.id}`;
 
-/** Only take over the modern, flat layout with a city lookup and supported widgets. An unfamiliar control,
- * hidden question or alternate layout goes to the agent rather than silently dropping a question. */
+/** Only take over the modern, flat layout with supported widgets. An unfamiliar control, hidden question
+ * or alternate layout goes to the agent rather than silently dropping a question. */
 async function discover(page: Page): Promise<Field[] | null> {
   const form = page.locator(FORM);
-  if (await form.count() !== 1 || await form.locator(`#${CITY}[role=combobox]`).count() !== 1) return null;
+  if (await form.count() !== 1) return null;
+  const hasCity = await form.locator(`#${CITY}[role=combobox]`).count() === 1;
+  const hasPhoneCountry = await form.locator(`.phone-input .phone-input__country #${COUNTRY}[role=combobox]`).count() === 1;
+  if (!hasCity && !hasPhoneCountry) return null;
   return form.evaluate(form => {
     const fields: Field[] = [];
     const seen = new Set<string>();
@@ -47,7 +50,8 @@ async function discover(page: Page): Promise<Field[] | null> {
         if (el.matches('input.select__input[role=combobox]') && el.closest('.select-shell')) {
           if (el.id !== 'candidate-location') kind = 'select';
           if (el.closest('.select__value-container--is-multi')) return null;
-        } else if (!(el instanceof HTMLTextAreaElement)) {
+        } else if (el.id === 'candidate-location' || el.id === 'country') return null;
+        else if (!(el instanceof HTMLTextAreaElement)) {
           if (!(el instanceof HTMLInputElement) || el.hasAttribute('role') || !['text', 'email', 'tel', 'url'].includes(el.type)) return null;
         }
       }
@@ -142,7 +146,7 @@ async function attach(page: Page, id: string, file: string | { name: string; mim
 /** Read the rendered questions and exercise the live services before publishing their observation. */
 export async function surveyGreenhouseForm(page: Page): Promise<Question[] | null> {
   const fields = await discover(page);
-  if (!fields) return null;
+  if (!fields?.some(field => field.id === CITY)) return null;
   const questions: Question[] = [];
   for (const field of fields) {
     const locator = selector(field);
@@ -186,8 +190,9 @@ async function fillPhone(page: Page, phone: Question | undefined, country: Quest
 export async function fillGreenhouseForm(page: Page, questions: Question[], packet: Record<string, unknown>, files: Record<string, string>) {
   const fields = await discover(page);
   if (!fields || questions.length !== fields.length) return null;
+  // Agent surveys can encode a non-conditional field as revealedBy: { key: '', values: [] }.
   const plan = fields.map(field => ({ field, q: questions.find(q => q.locator === selector(field) &&
-    q.kind === field.kind && !q.multiple && !q.frame && !q.revealedBy) }));
+    q.kind === field.kind && !q.multiple && !q.frame && !q.revealedBy?.key) }));
   if (plan.some(({ q }) => !q)) return null;
   if (Object.keys(files).length) await observeGreenhouseAttachments(page);
   const problems = new Map<string, string>();

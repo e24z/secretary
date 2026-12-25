@@ -81,6 +81,10 @@ test("Greenhouse file reads actual bytes only after the site confirms the attach
   assert.deepEqual((await runReaders(page, questions)).resume, before.resume);
 }));
 
+const cityControls = `<label for="candidate-location">Location (City)*</label><div class="select-shell"><div class="select__control">
+    <input id="candidate-location" class="select__input" role="combobox" aria-expanded="false" aria-required="true">
+  </div></div>`;
+
 const flatForm = `
 <form id="application-form" class="application--form"><div class="application--questions">
   <label for="first_name">First Name*</label><input id="first_name" aria-required="true">
@@ -90,9 +94,7 @@ const flatForm = `
     </div></div></div>
     <label for="phone">Phone*</label><input id="phone" type="tel" aria-required="true">
   </fieldset>
-  <label for="candidate-location">Location (City)*</label><div class="select-shell"><div class="select__control">
-    <input id="candidate-location" class="select__input" role="combobox" aria-expanded="false" aria-required="true">
-  </div></div>
+  ${cityControls}
   <label for="optional">Optional</label><textarea id="optional"></textarea>
   <button type="submit">Submit</button>
 </div></form>
@@ -140,7 +142,7 @@ const flatForm = `
     phone.value = phone.value.replace(/^([0-9]{3})([0-9]{4})$/, '$1-$2');
     commit(country, '<i class="iti__flag iti__us"></i>+1');
   });
-  city.addEventListener('keyup', () => {
+  city?.addEventListener('keyup', () => {
     const query = city.value;
     if (!query) return;
     setTimeout(() => {
@@ -169,6 +171,31 @@ test('Greenhouse surveys a flat form and fills the scoped city and country after
   assert.equal(result.unobservedControls, 0);
   assert.equal(result.unpreparedRequired, 0);
   assert.equal(await page.locator('#phone').inputValue(), '555-0100');
+  assert.equal(await page.evaluate('window.submitted'), false);
+}));
+
+test('Greenhouse restores the requested phone country on flat forms without city autocomplete', () => withPage(async page => {
+  await page.setContent(flatForm);
+  const surveyed = await surveyGreenhouseForm(page);
+  assert.ok(surveyed);
+  const questions = surveyed.filter(q => q.locator !== '#candidate-location').map(q => ({
+    ...q, frame: '', multiple: false, revealedBy: { key: '', values: [] },
+    reader: q.key === 'phone' ? `return page.locator('#phone').inputValue();` : q.reader,
+  }));
+  await page.setContent(flatForm.replace(cityControls, ''));
+  const packet = { first_name: 'Sample', phone: '555-0100', phone_country: 'Canada +1' };
+  const conditional = questions.map(q => q.key === 'optional'
+    ? { ...q, revealedBy: { key: 'first_name', values: ['Sample'] } } : q);
+  assert.equal(await fillGreenhouseForm(page, conditional, packet, {}), null);
+  assert.equal(await page.locator('#first_name').inputValue(), '');
+
+  const before = await runReaders(page, questions);
+  assert.deepEqual(await fillGreenhouseForm(page, questions, packet, {}), { unfilled: [] });
+  const result = await check(page, questions, packet, before);
+  assert.equal(result.pass, 1);
+  assert.equal(result.unobservedControls, 0);
+  assert.equal(result.unpreparedRequired, 0);
+  assert.equal(result.statuses.optional, 'unchanged');
   assert.equal(await page.evaluate('window.submitted'), false);
 }));
 
