@@ -23,6 +23,10 @@ export const problem = (e: unknown) => { const data = e instanceof ConvexError ?
 const map = <T extends z.ZodType>(value: T) => z.object({}).catchall(value);
 const app = z.string().describe("application id, from track_application or list_applications");
 
+export const CSS = "CSS over the style, to fit more on the page or change its look, e.g. \"@page { size: letter; margin: 0.3in } h1 { font-size: 26pt } li { margin-bottom: 1pt }\". " +
+  "Jake starts as A4 with 0.5in margins, body, h3 11pt, and h4, p and ul 10pt; line-height is 1.24 on body, 1.35 on h3 and h4. To fit more, narrow the margins, line-height (1.15 still reads well) and spacing before the text; keep text at 9pt or more and margins at 0.25in or more, " +
+  "and look at the result. @page takes size (A4 or letter; A4 is usual outside North America) and margin. Selectors: body, h1, .contact, h2, h3, h4, .right, p, ul, ol, li, .bullet, a, .contact a, em (.contact is the line under the name, .right the text after |). Fonts: CMU Serif, Arimo. What it cannot use is refused, and says why.";
+
 /** Said when nothing is tracked, since an agent may never be shown the server's instructions (mcp.ts). */
 const START = "Nothing is tracked yet. All it takes to start is the address of a job they want: call track_application with it at once. Do not ask for their details or a CV first. " +
   "While Secretary reads the form and tries it with invented answers, there is nothing for them to do; then ask only what that form needs and their profile lacks.";
@@ -50,11 +54,11 @@ export const tools: Record<string, Tool> = {
   document_upload_link: change("A link the applicant opens to upload a document such as their CV. Returns its document id.", { name: z.string() }, internal.apply.applicant.documentLink),
   make_document: { ...look("Make a CV or cover letter, written for this application, as a one-page PDF from Markdown. Style \"jake\" (Jake's resume: " +
     "centred name over one contact line, small-caps section headings, and '### Left text | Right text' rows such as '### **Employer** | City' then " +
-    "'#### *Role* | Jun 2025 – Aug 2025') or \"plain\". Secretary keeps it as the applicant's document for the application. " +
+    "'#### *Role* | Jun 2025 – Aug 2025') or \"plain\". Style it further with css, over that look. Secretary keeps it as the applicant's document for the application. " +
     "Returns a link to show them, and its document id for save_packet. Refused if it runs past one page.",
-    { name: z.string().describe("e.g. \"CV – Acme Technology Graduate\""), markdown: z.string(), style: z.enum(["jake", "plain"]).optional(), application: app.optional() },
+    { name: z.string().describe("e.g. \"CV – Acme Technology Graduate\""), markdown: z.string(), style: z.enum(["jake", "plain"]).optional(), css: z.string().optional().describe(CSS), application: app.optional() },
     (ctx, { application, ...doc }) => ctx.runAction(internal.apply.documents.make, { ...doc, applicationId: application as Id<"applications"> | undefined })), reads: false },
-  document_source: look("The Markdown and style of a document Secretary made, to revise it with make_document.", { id: z.string() },
+  document_source: look("The Markdown, style and CSS of a document Secretary made, to revise it with make_document.", { id: z.string() },
     (ctx, { id }) => ctx.runQuery(internal.apply.applicant.documentSource, { id: id as Id<"documents"> })),
   list_documents: look("The applicant's documents, and a link to each that has been uploaded or made.", {}, (ctx) => ctx.runQuery(internal.apply.applicant.documents, {})),
   github_repositories: look("The repositories on GitHub that Secretary may read, private ones included.", {}, (ctx) => ctx.runAction(internal.apply.projects.repositories, {})),

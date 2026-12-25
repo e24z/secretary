@@ -74,7 +74,8 @@ export default defineSchema({
     sha256: v.optional(v.string()),
     // Only for one Secretary made:
     source: v.optional(v.string()), // its Markdown
-    style: v.optional(v.string()), // its stylesheet's name, or "custom"
+    style: v.optional(v.string()), // the look it starts from, in apply/pdf.ts
+    css: v.optional(v.string()), // the agent's own, over that (apply/css.ts)
     applicationId: v.optional(v.id("applications")),
   })
     .index("by_upload", ["uploadToken"]),

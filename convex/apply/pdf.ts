@@ -1,10 +1,11 @@
 "use node";
 // Markdown in, PDF out, in plain TypeScript, so it runs inside Convex (convex/apply/documents.ts). The agent
-// writes a CV or cover letter as Markdown and picks a style; a change is a new PDF from changed Markdown. A style is
-// one entry in `styles`. In a style, a lineHeight needs a fontSize beside it: alone it is measured from 18pt.
+// writes a CV or cover letter as Markdown, picks a style and may lay its own CSS over it (css.ts); a change is a new PDF.
+// A style is one entry in `styles`. In a style, a lineHeight needs a fontSize beside it: alone it is measured from 18pt.
 import { createElement as h, type ReactElement, type ReactNode } from "react";
 import { Document, Font, Link, Page, renderToBuffer, Text, View, type Styles } from "@react-pdf/renderer";
 import { marked, type Token, type Tokens } from "marked";
+import { readCss, type Part } from "./css";
 
 // Fonts come from npm packages on jsDelivr at a fixed version, with the accented letters PDF's own fonts lack.
 const npm = "https://cdn.jsdelivr.net/npm";
@@ -17,7 +18,7 @@ family("CMU Serif", [cmu("500-roman"), cmu("500-italic"), cmu("700-roman"), cmu(
 family("Arimo", [arimo("400Regular/Arimo_400Regular"), arimo("400Regular_Italic/Arimo_400Regular_Italic"), arimo("700Bold/Arimo_700Bold"), arimo("700Bold_Italic/Arimo_700Bold_Italic")]);
 Font.registerHyphenationCallback((word) => [word]); // no word is broken across lines
 
-type Sheet = Record<"page" | "h1" | "contact" | "h2" | "h3" | "h4" | "aside" | "em" | "p" | "list" | "item" | "bullet" | "link" | "contactLink", Styles[string]>;
+type Sheet = Record<Part, Styles[string]>;
 
 const plain: Sheet = {
   page: { paddingVertical: "16mm", paddingHorizontal: "18mm", fontFamily: "Arimo", fontSize: 10.5, lineHeight: 1.4, color: "#1a1a1a" },
@@ -59,6 +60,17 @@ const jake: Sheet = {
 export const styles = { jake, plain };
 export type Style = keyof typeof styles;
 
+/** The style with the agent's CSS over it. */
+function styled(style: Style, css: string) {
+  const { size = "A4", rules } = readCss(css), base = styles[style];
+  const s = Object.fromEntries(Object.entries(base).map(([part, was]) => [part, { ...was, ...rules[part as Part] }])) as Sheet;
+  // A page's line height comes down to its texts as points, not as the multiple CSS means, so a text of its own size is given the multiple.
+  for (const [name, part] of Object.entries(s)) if (part.fontSize && !part.lineHeight && (rules.page?.lineHeight || rules[name as Part]?.fontSize)) part.lineHeight = s.page.lineHeight;
+  for (const part of Object.values(s)) if (part.lineHeight && !part.fontSize) part.fontSize = s.page.fontSize;
+  const smallCaps = style === "jake" && !rules.h2?.textTransform;
+  return { size, s, smallCaps };
+}
+
 const entities: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&nbsp;": "\u00a0" };
 const plainText = (s: string) => s.replace(/&(?:amp|lt|gt|quot|#39|nbsp);/gu, (e) => entities[e]);
 
@@ -93,7 +105,7 @@ function row(t: Tokens.Heading, s: Sheet, key: number) {
     h(Text, { style: { ...text, flexShrink: 1 } }, ...side(t.text.slice(0, at))), h(Text, { style: { ...text, ...s.aside } }, ...side(t.text.slice(at + 3))));
 }
 
-function blocks(tokens: Token[], s: Sheet, name: Style): ReactElement[] {
+function blocks(tokens: Token[], s: Sheet, small: boolean): ReactElement[] {
   const shown = tokens.filter((t) => t.type !== "space");
   return shown.flatMap((t, key): ReactElement[] => {
     switch (t.type) {
@@ -101,7 +113,7 @@ function blocks(tokens: Token[], s: Sheet, name: Style): ReactElement[] {
         const head = t as Tokens.Heading;
         if (head.depth === 1) return [h(Text, { key, style: s.h1 }, ...inline(head.tokens, s))];
         if (head.depth === 2) return [h(View, { key, style: s.h2, wrap: false, minPresenceAhead: 30 },
-          h(Text, {}, ...(name === "jake" ? smallCaps(plainText(head.text), 12) : inline(head.tokens, s))))];
+          h(Text, {}, ...(small ? smallCaps(plainText(head.text), s.h2.fontSize as number) : inline(head.tokens, s))))];
         return [row(head, s, key)];
       }
       case "list": {
@@ -109,10 +121,10 @@ function blocks(tokens: Token[], s: Sheet, name: Style): ReactElement[] {
         return [h(View, { key, style: s.list }, ...list.items.map((item, i) => h(View, { key: i, style: { ...s.item, flexDirection: "row" }, wrap: false },
           h(Text, { style: s.bullet }, list.ordered ? `${Number(list.start || 1) + i}.` : "•"),
           h(View, { style: { flex: 1 } }, ...item.tokens.map((x, j) => x.type === "list" || x.type === "paragraph"
-            ? h(View, { key: j }, ...(x.type === "list" ? blocks([x], s, name) : [h(Text, {}, ...inline((x as Tokens.Paragraph).tokens, s))]))
+            ? h(View, { key: j }, ...(x.type === "list" ? blocks([x], s, small) : [h(Text, {}, ...inline((x as Tokens.Paragraph).tokens, s))]))
             : h(Text, { key: j }, ...inline([x], s)))))))];
       }
-      case "blockquote": return blocks((t as Tokens.Blockquote).tokens, s, name);
+      case "blockquote": return blocks((t as Tokens.Blockquote).tokens, s, small);
       case "hr": return [h(View, { key, style: { borderBottom: "0.5pt solid #999", marginVertical: 6 } })];
       case "table": return [h(View, { key, style: s.p }, ...[(t as Tokens.Table).header, ...(t as Tokens.Table).rows].map((cells, i) =>
         h(View, { key: i, style: { flexDirection: "row", gap: 8 } }, ...cells.map((c, j) => h(Text, { key: j, style: { flex: 1, ...(i ? {} : { fontWeight: 700 }) } }, ...inline(c.tokens, s))))))];
@@ -126,11 +138,11 @@ function blocks(tokens: Token[], s: Sheet, name: Style): ReactElement[] {
   });
 }
 
-/** The Markdown as an A4 PDF, and how many pages it came to. */
-export async function makePdf({ markdown, style = "jake", title = "CV" }: { markdown: string; style?: Style; title?: string }) {
+/** The Markdown as a PDF, A4 unless the CSS says letter, and how many pages it came to. */
+export async function makePdf({ markdown, style = "jake", css = "", title = "CV" }: { markdown: string; style?: Style; css?: string; title?: string }) {
   let pages = 1;
-  const s = styles[style];
+  const { size, s, smallCaps: small } = styled(style, css);
   const count = h(Text, { fixed: true, style: { position: "absolute" }, render: ({ totalPages }: { totalPages?: number }) => { pages = Math.max(pages, totalPages ?? 1); return ""; } });
-  const pdf = await renderToBuffer(h(Document, { title }, h(Page, { size: "A4", style: s.page }, ...blocks(marked.lexer(markdown), s, style), count)));
+  const pdf = await renderToBuffer(h(Document, { title }, h(Page, { size, style: s.page }, ...blocks(marked.lexer(markdown), s, small), count)));
   return { pdf: new Uint8Array(pdf), pages };
 }

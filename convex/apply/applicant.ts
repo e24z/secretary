@@ -174,7 +174,7 @@ export const documentLink = internalMutation({
 
 /** A file Secretary made (documents.ts) becomes the applicant's document. */
 export const keepDocument = internalMutation({
-  args: { name: v.string(), storageId: v.id("_storage"), source: v.optional(v.string()), style: v.optional(v.string()), applicationId: v.optional(v.id("applications")) },
+  args: { name: v.string(), storageId: v.id("_storage"), source: v.optional(v.string()), style: v.optional(v.string()), css: v.optional(v.string()), applicationId: v.optional(v.id("applications")) },
   handler: async (ctx, doc) => {
     if (doc.applicationId) await tracked(ctx, doc.applicationId);
     const file = (await ctx.db.system.get(doc.storageId))!;
@@ -185,14 +185,14 @@ export const keepDocument = internalMutation({
 /** Storage gives a file's hash in base64, or in hex in tests; documents keep it in hex. */
 const hex = (hash: string) => /^[0-9a-f]{64}$/u.test(hash) ? hash : [...atob(hash)].map((c) => c.charCodeAt(0).toString(16).padStart(2, "0")).join("");
 
-/** A document Secretary made: its Markdown source and style, to revise it. */
+/** A document Secretary made: its Markdown source, style and CSS, to revise it. */
 export const documentSource = internalQuery({
   args: { id: v.id("documents") },
   handler: async (ctx, { id }) => {
     const d = await ctx.db.get(id);
     if (!d) throw new ConvexError("no such document");
     if (!d.source) throw new ConvexError("this document was uploaded, not made by Secretary, so it has no source");
-    return { name: d.name, style: d.style, source: d.source, application: d.applicationId ?? null };
+    return { name: d.name, style: d.style, css: d.css ?? "", source: d.source, application: d.applicationId ?? null };
   },
 });
 
