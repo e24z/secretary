@@ -28,7 +28,6 @@ export const applicationState = v.union(
 export const why = v.union(
   v.literal("asked"),
   v.literal("research"),
-  v.literal("discovery"),
 );
 
 /** An evaluation's two stages: a few forms first, then all of them. */
@@ -52,6 +51,7 @@ export default defineSchema({
       // true: write a CV (and cover letter) for each role, and get to know them for it (LinkedIn, GitHub, projects).
       // false: use their own CV as it is. Unset until they choose.
       tailor: v.optional(v.boolean()),
+      agents: v.optional(v.number()), // how many research sessions may run at once; 0 for none (shared/costs.ts)
     })),
   }),
 
@@ -91,7 +91,7 @@ export default defineSchema({
 
   // ---- Applying ----
 
-  // Every application form Secretary knows, whether someone is applying there or it is for practice.
+  // Every application form Secretary knows: those the applicant applied on, and any a researcher added to test on.
   forms: defineTable({
     url: v.string(),
     system: v.string(), // the application system: Greenhouse, Ashby...
@@ -139,7 +139,7 @@ export default defineSchema({
     why: v.optional(why), // what set it off: where its cost goes
     retry: v.optional(v.boolean()), // the core's one retry of an applicant's survey after the core itself failed
 
-    // Only when it tests Secretary:
+    // Only when it tests Secretary. A test packet with neither a trial nor an evaluation is a test fill (improve/testfill.ts).
     trial: v.optional(v.boolean()), // the researcher ran it once, to look: kept and visible, never scored
     testPacketId: v.optional(v.id("testPackets")),
     evaluationId: v.optional(v.id("evaluations")),
@@ -160,6 +160,7 @@ export default defineSchema({
   })
     .index("by_status", ["status"])
     .index("by_evaluation", ["evaluationId"])
+    .index("by_observation", ["observationId"])
     .index("by_ended_at", ["endedAt"]),
 
   // ---- Getting better ----

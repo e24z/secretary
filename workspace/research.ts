@@ -28,7 +28,9 @@ already fixing the cause of yours, don't fix it twice.
 
 Then read your incident's issue and its comments (issue). Status shows the rest (session): the form, the safe failure description,
 and what earlier sessions on it reported. Reproduce the failure
-with try (survey the public form; for a fill use an invented, synthetic test packet). Never ask for an applicant's packet, browser, recordings or errors. Find why, fix it in workspace/, and open a pull request
+with try (survey the public form; for a fill use an invented, synthetic test packet). Most fill incidents
+come from a test fill the core made with invented answers, as soon as it had read the form: its run is named in the description,
+and its log, video and result are yours to look at. Never ask for an applicant's packet, browser, recordings or errors. Find why, fix it in workspace/, and open a pull request
 into main whose description says "Refs #<issue>" and ends with your name. Then ask for its evaluation. The core adds the incident's form
 and at least 3 repeats, and the fix rule decides (convex/improve/keep.ts): on the incident's form your candidate
 passes every repeat and leaves nothing the core's checker sees unanswered; every form the current version passes on

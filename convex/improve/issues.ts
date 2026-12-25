@@ -1,7 +1,7 @@
 // Each incident (incidents.ts) as an issue on GitHub, kept in step once a minute;
 // and, on the same beat, what the base branch is now. Verdicts on pull requests are said here too.
 //
-// The repository may be public. A form found for practice is named, with its address and what the survey reported. A form the
+// The repository may be public. A form nobody is applying on is named, with its address and what the survey reported. A form the
 // owner is applying on is not: its issue says which application system, and nothing that says which employer. The title given here is only the first one:
 // a researcher who finds the cause says it there instead. The core closes a survey incident after a successful reading, and
 // a fill incident after a kept synthetic fix becomes current. Researchers do not receive private fill records.

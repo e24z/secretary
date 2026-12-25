@@ -1,5 +1,5 @@
 // Research sessions: short-lived researchers, each on one incident (incidents.ts) that it chooses. Once a minute (`tidy`), if
-// Secretary has its GitHub App (RESEARCHER_APP_KEY) and while fewer than RESEARCH_SESSIONS are running, the core starts one for
+// Secretary has its GitHub App (RESEARCHER_APP_KEY) and while fewer are running than the applicant allows (`sessionLimit`), the core starts one for
 // each incident that is free. The researcher reads the board (`board`: what is open, how urgent, who is on what) and claims one
 // (`claim`), which is refused if another session has it, a fix for it is being evaluated, or it is resting. The session runs in
 // a box of its own (src/session.ts) and reaches the core at researcher.ts. It ends when
@@ -7,7 +7,7 @@
 // time limit (SESSION_MIN) is reached, or when its box stops reporting; the box sees that it ended, keeps its files
 // here, and closes. After each session its incident rests, longer each time, so one form nobody can fix does not take
 // everything; a new version reading the form, or the listing closing, ends the incident.
-import { ofSession, researchLeft } from "../shared/costs";
+import { ofSession, researchLeft, sessionLimit } from "../shared/costs";
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, type MutationCtx, type QueryCtx } from "../shared/functions";
 import { internal } from "../_generated/api";
@@ -77,6 +77,29 @@ export const board = internalQuery({
         ...(session ? { lastSaid: thread.find((m) => m.author === researcher(session._id))?.text ?? null } : {}),
         earlier: before.filter((s) => s.status === "ended").map((s) => s.outcome) };
     }));
+  },
+});
+
+/** What is being fixed, for the applicant's agent: each open incident, who is on it, and what was closed in the last week. */
+export const repairs = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const thread = await ctx.db.query("thread").order("desc").take(500), when = (at: number) => new Date(at).toISOString();
+    const what = async (inc: Doc<"incidents">) => ({ form: (await ctx.db.get(inc.formId))!.url, broke: inc.kind === "fill" ? "filling the form" : "reading the form" });
+    const open = await Promise.all((await incidents(ctx)).map(async ({ inc, session, not }) => {
+      const before = (await ctx.db.query("research").withIndex("by_incident", (q) => q.eq("incidentId", inc._id)).order("desc").take(5)).filter((s) => s.status === "ended");
+      const pr = (await ctx.db.query("evaluations").withIndex("by_incident", (q) => q.eq("incidentId", inc._id)).order("desc").first())?.pr;
+      return { ...await what(inc), since: when(inc._creationTime), problem: inc.problem, now: not ?? "waiting for an agent",
+        ...(session ? { agent: { name: nameOf(session._id), since: when(session._creationTime), lastSaid: thread.find((m) => m.author === researcher(session._id))?.text ?? null } } : {}),
+        agentsSoFar: inc.sessions ?? 0, earlier: before.map((s) => s.outcome), ...(pr ? { pullRequest: pr } : {}), ...(inc.issue ? { issue: inc.issue } : {}) };
+    }));
+    for (const inc of await ctx.db.query("incidents").withIndex("by_status", (q) => q.eq("status", "rereading")).collect())
+      open.push({ ...await what(inc), since: when(inc._creationTime), problem: inc.problem, now: "Secretary changed since, and is reading the form again", agentsSoFar: inc.sessions ?? 0, earlier: [] });
+    const closed = (await ctx.db.query("incidents").withIndex("by_status", (q) => q.eq("status", "closed")).order("desc").take(50)).filter((i) => (i.closedAt ?? 0) > Date.now() - 7 * 86_400_000);
+    const working = await running(ctx), max = await sessionLimit(ctx), left = await researchLeft(ctx);
+    return { open, closedThisWeek: await Promise.all(closed.map(async (i) => ({ ...await what(i), at: when(i.closedAt!), because: i.resolution ?? null }))),
+      agents: { working: working.length, mostAtOnce: max, startByThemselves: !process.env.RESEARCHER_APP_KEY ? "no: the research agent is not set up" : max === 0 ? "no: they are set to 0"
+        : left < WORTHWHILE_USD ? "not until some of the day's spending limit is free again" : "yes, when something breaks" } };
   },
 });
 
@@ -219,6 +242,6 @@ export const tidy = internalMutation({
     }
     for (const i of await ctx.db.query("incidents").withIndex("by_status", (q) => q.eq("status", "open")).collect())
       if (i.restUntil !== undefined && i.restUntil <= Date.now()) await ctx.db.patch("incidents", i._id, { restUntil: undefined });
-    if (process.env.SECRETARY_IMAGE && process.env.RESEARCHER_APP_KEY) while (await start(ctx, Number(process.env.RESEARCH_SESSIONS ?? 3)));
+    if (process.env.SECRETARY_IMAGE && process.env.RESEARCHER_APP_KEY) { const max = await sessionLimit(ctx); while (await start(ctx, max)); }
   },
 });

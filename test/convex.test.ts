@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
 import { advanceTime, register } from "@convex-dev/state-machines/test";
 import { drawStateDiagram, listMissingDescriptions } from "@convex-dev/state-machines";
@@ -116,7 +116,7 @@ describe("applicant flow", () => {
     expect(ready).toMatchObject({ stage: "ready", missing: [] });
     expect(ready.notes?.[0]).toMatch(/the applicant's own CV.*make this role's CV/u);
     // An applicant who chose their own CV as it is hears no such note.
-    expect(await t.query(internal.apply.applicant.settings, {})).toEqual({ tailor: null, github: false });
+    expect(await t.query(internal.apply.applicant.settings, {})).toEqual({ tailor: null, agents: null, github: false });
     await t.mutation(internal.apply.applicant.saveSettings, { tailor: false });
     expect((await t.mutation(internal.apply.applicant.savePacket, { id: app.id, answers: {}, documents: { cv: documentId } })).notes).toBeUndefined();
     expect((await t.mutation(internal.apply.applicant.startFill, { id: app.id })).stage).toBe("filling");
@@ -311,6 +311,97 @@ describe("applicant fill recovery", () => {
     await t.mutation(api.shared.runs.finish, { ...(await claim(t, run)), error: "no form" });
     expect(await t.query(internal.improve.incidents.queue, {})).toEqual([]);
     expect(await t.run((ctx) => ctx.db.get(held))).toMatchObject({ holdout: true });
+  });
+});
+
+describe("the test fill", () => {
+  const url = "https://jobs.example.com/acme/50";
+  beforeEach(() => { vi.stubEnv("RESEARCHER_APP_KEY", "key"); });
+  afterEach(() => { vi.unstubAllEnvs(); });
+  const asked = (t: T) => t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((f) => f.name.includes("forTestFill")).map((f) => f.args[0] as { observationId: Id<"observations"> }));
+  /** The invented answers are made, as testdata.ts does with a model. */
+  const answered = async (t: T, { observationId }: { observationId: Id<"observations"> }) => {
+    const need = await t.query(internal.improve.testfill.needs, { observationId });
+    if (!need) return;
+    const testPacketId = await t.mutation(internal.improve.lab.saveTestPacket, { formId: need.formId, schema: "s", answers: {}, files: {} });
+    await t.mutation(internal.improve.testfill.queue, { observationId, testPacketId });
+  };
+  async function read(holdout = false) {
+    const { t } = await setup();
+    await form(t, url, holdout);
+    const app = await t.mutation(internal.apply.applicant.track, { url });
+    await t.mutation(api.shared.runs.finish, { ...await runOne(t, "survey"), observation: { questions } });
+    return { t, app };
+  }
+  const listed = async (t: T) => (await t.query(internal.apply.applicant.listApplications, {}))[0];
+
+  it("follows a reading at once, without keeping the applicant waiting, and once for each reading", async () => {
+    const { t, app } = await read();
+    expect(await news(t)).toEqual([{ id: app.id, what: "formRead" }]);
+    const [one, ...more] = await asked(t);
+    expect(more).toEqual([]);
+    await answered(t, one);
+    await answered(t, one);
+    expect(await queued(t)).toMatchObject([{ kind: "fill" }]);
+    expect(await listed(t)).toMatchObject({ stage: "answering", waitingFor: "applicant", testFill: expect.stringMatching(/being tried/), missing: expect.arrayContaining([expect.objectContaining({ label: expect.any(String) })]) });
+    const fill = await runOne(t, "fill");
+    expect(await t.query(api.shared.runs.spec, fill)).toMatchObject({ kind: "fill", review: false, packet: {} });
+    await t.mutation(api.shared.runs.finish, { ...fill, result: result(1, 1) });
+    expect(await t.query(internal.improve.incidents.queue, {})).toEqual([]);
+    expect(await listed(t)).toMatchObject({ testFill: "worked" });
+    expect(await news(t)).toHaveLength(1); // nothing to tell
+  });
+
+  it("that goes wrong opens an incident a researcher can look into, tells the applicant's agent, and says when it is fixed", async () => {
+    const { t, app } = await read();
+    await answered(t, (await asked(t))[0]);
+    const fill = await runOne(t, "fill");
+    await t.mutation(api.shared.runs.finish, { ...fill, result: result(0, 0.5) });
+    const [inc] = await t.query(internal.improve.incidents.queue, {});
+    expect(inc).toMatchObject({ kind: "fill", waiting: true, failures: 1, problem: expect.stringContaining(fill.id) });
+    expect((await t.query(internal.improve.lab.view, {})).runs.map((r) => r._id)).toContain(fill.id);
+    expect(await t.query(internal.improve.incidents.forIssues, {})).toMatchObject([{ private: true }]);
+    expect((await news(t)).map((n) => n.what)).toEqual(["formRead", "testFillFailed"]);
+    expect(await listed(t)).toMatchObject({ testFill: expect.stringMatching(/^failed/) });
+    expect(await t.query(internal.improve.research.repairs, {})).toMatchObject({ open: [{ form: url, broke: "filling the form", now: "waiting for an agent" }], agents: { working: 0, mostAtOnce: 3 } });
+    const session = await startOn(t, inc.id);
+    await t.mutation(internal.improve.lab.say, { session: session.id, text: "the city list opens late" });
+    expect((await t.query(internal.improve.research.repairs, {})).open).toMatchObject([{ now: `${nameOf(session.id)} is working on it`, agent: { lastSaid: "the city list opens late" } }]);
+    const evaluationId = await t.run((ctx) => ctx.db.insert("evaluations", { candidate: "v2", current: "v1", note: "", repeats: 3, forms: [inc.formId], incidentId: inc.id, status: "done", verdict: { kept: true, reasons: [] } }));
+    await t.mutation(internal.improve.lab.setBase, { sha: "v2" });
+    expect(await t.mutation(internal.improve.incidents.confirmFillFix, { evaluationId, base: "v2" })).toBe(true);
+    expect((await news(t)).at(-1)).toEqual({ id: app.id, what: "fillFixed" });
+    expect((await t.query(internal.improve.research.repairs, {}))).toMatchObject({ open: [], closedThisWeek: [{ form: url }] });
+  });
+
+  it("takes a form out of the held-out set when it fails, and leaves it there when it works", async () => {
+    for (const pass of [0, 1] as const) {
+      const { t } = await read(true);
+      await answered(t, (await asked(t))[0]);
+      await t.mutation(api.shared.runs.finish, { ...await runOne(t, "fill"), result: result(pass, pass) });
+      expect(await t.run(async (ctx) => (await ctx.db.query("forms").first())!.holdout)).toBe(pass === 1);
+    }
+  });
+
+  it("leaves the core's own failure to the owner", async () => {
+    const { t } = await read();
+    await answered(t, (await asked(t))[0]);
+    await t.mutation(api.shared.runs.finish, { ...await runOne(t, "fill"), coreError: "no browser" });
+    expect(await t.query(internal.improve.incidents.queue, {})).toEqual([]);
+    expect((await t.query(internal.improve.lab.ownerStatus, {})).reports.join()).toMatch(/no browser/);
+  });
+
+  it("happens only for a form the applicant is applying on, while research is on", async () => {
+    const { t } = await setup();
+    const formId = await form(t, url);
+    const survey = async () => t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "queued", version: "v1", secret: "s", holdout: false, formId, files: [] }));
+    await t.mutation(api.shared.runs.finish, { ...(await claim(t, await survey())), observation: { questions } });
+    expect(await asked(t)).toEqual([]);
+    await t.mutation(internal.apply.applicant.track, { url }); // already read, so it is tried now
+    expect(await asked(t)).toHaveLength(1);
+    await t.mutation(internal.apply.applicant.saveSettings, { agents: 0 });
+    await t.mutation(api.shared.runs.finish, { ...(await claim(t, await survey())), observation: { questions } });
+    expect(await asked(t)).toHaveLength(1);
   });
 });
 

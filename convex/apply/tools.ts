@@ -24,17 +24,20 @@ const map = <T extends z.ZodType>(value: T) => z.object({}).catchall(value);
 const app = z.string().describe("application id, from track_application or list_applications");
 
 export const tools: Record<string, Tool> = {
-  list_applications: look("Applications tracked, each with its stage: observing, answering, ready, filling, review, applied, closed (the listing closed).", {},
+  list_applications: look("What needs the applicant, and where everything is: every application, those waiting on them first. Each has its stage (observing, answering, ready, filling, review, " +
+    "applied, closed), who it is waitingFor, what is next, the required questions still missing, and testFill: whether Secretary's own try at filling the form, with invented answers, worked.", {},
     (ctx) => ctx.runQuery(internal.apply.applicant.listApplications, {})),
-  track_application: change("Track an application by the job listing's address. Secretary reads its form, in a few minutes.", { url: z.string() }, internal.apply.applicant.track),
+  track_application: change("Track an application by the job listing's address. Secretary reads its form, in a few minutes, then tries filling it with invented answers to see that it can, never submitting.", { url: z.string() }, internal.apply.applicant.track),
   observe_again: change("Read the form again, if it changed or its listing reopened. While Secretary's researchers fix a form it cannot read, this does nothing.", { id: app },
     internal.apply.applicant.observeAgain, "Reading it again. It takes a few minutes."),
   get_questions: look("The form's questions: key, label, kind, required, options, and what reveals conditional ones. Null while observing.", { id: app },
     (ctx, { id }) => ctx.runQuery(internal.apply.applicant.questions, { id: id as Id<"applications"> })),
   get_profile: look("The applicant's profile (facts that recur across forms) and settings: tailor (true: a CV written for each role, and getting to know them for it; " +
-    "false: their own CV as it is; null: not asked yet), github (whether you can read their GitHub).", {},
+    "false: their own CV as it is; null: not asked yet), agents (how many research agents may work at once; null: 3), github (whether you can read their GitHub).", {},
     async (ctx) => ({ profile: await ctx.runQuery(internal.apply.applicant.profile, {}), settings: await ctx.runQuery(internal.apply.applicant.settings, {}) })),
-  save_settings: change("Save how the applicant wants Secretary to work. tailor: true to write a CV for each role, false to use their own as it is.", { tailor: z.boolean().optional() }, internal.apply.applicant.saveSettings, "Saved."),
+  save_settings: change("Save how the applicant wants Secretary to work. tailor: true to write a CV for each role, false to use their own as it is. agents: how many research agents " +
+    "may work at once on forms Secretary cannot read or fill; 0 starts no more, and those already working finish. Change agents only when they ask.",
+    { tailor: z.boolean().optional(), agents: z.number().int().min(0).max(5).optional() }, internal.apply.applicant.saveSettings, "Saved."),
   save_profile: change("Merge facts into the profile; an empty value removes one.", { facts: map(z.string()) }, internal.apply.applicant.saveProfile),
   document_upload_link: change("A link the applicant opens to upload a document such as their CV. Returns its document id.", { name: z.string() }, internal.apply.applicant.documentLink),
   make_document: { ...look("Make a CV or cover letter, written for this application, as a one-page PDF from Markdown. Style \"jake\" (Jake's resume: " +
@@ -62,6 +65,9 @@ export const tools: Record<string, Tool> = {
   get_review_link: look("Once filled: the review page with the live view of the form, where the applicant checks it and submits. Open for about ten minutes, longer while the page is open.", { id: app },
     (ctx, { id }) => ctx.runQuery(internal.apply.applicant.reviewLink, { id: id as Id<"applications"> })),
   mark_applied: change("Record that the applicant submitted. applied false: it was recorded by mistake.", { id: app, applied: z.boolean().optional() }, internal.apply.applicant.markApplied, "Recorded."),
+  list_repairs: look("What is being fixed: each form Secretary could not read or fill, what went wrong, whether a research agent is on it and what it last said, and what was fixed this week. " +
+    "Agents start by themselves when something breaks, and stop when they have tried a fix.", {},
+    (ctx) => ctx.runQuery(internal.improve.research.repairs, {})),
   get_spending: look("What Secretary has cost on the model and sandboxes, in the last 24 hours and 30 days: on applying, and on research, which is it getting better at forms. " +
     "Also the limit on research in any 24 hours, what is left of it, and how the applicant changes it. Applying has no limit.", {},
     (ctx) => ctx.runQuery(internal.shared.costs.spending, {})),

@@ -12,7 +12,9 @@ const instructions = `Secretary fills in job applications for the person you wor
 
 The order: track_application with a listing's address; when its form is read, get_questions; answer from get_profile and by asking the applicant; save_packet until nothing is missing; start_fill once they say they can review now; get_review_link, and give them the link, with a line on anything left blank or that the checker could not confirm.
 
-Reading a form and filling one take a few minutes each. If you can subscribe to events, subscribe to application.updated and you will be told when they are done; if not, look with list_applications.
+Reading a form and filling one take a few minutes each. The applicant should not have to ask how things stand: you go to them. If you can subscribe to events, subscribe to application.updated and you will be told when something happens. If you can't, look with list_applications: a few minutes after tracking a job, and regularly while any is open, on a schedule if you can set one. When a form has been read, tell them it is ready for them: which job, how many things it needs from them, and, unless they use their own CV as it is, that you would like to write one for it. When several are, offer them together, and start with what they share.
+
+As soon as a form is read, Secretary also tries filling it with an invented person's answers, and never submits. If that goes wrong, or a real fill does, its research agents start on it by themselves; nobody needs to ask them. Collect the applicant's answers meanwhile, tell them it is being fixed, and tell them when it is. list_repairs says how that is going.
 
 The profile is what Secretary remembers from one form to the next. Read it before asking anything, and save to it whatever the applicant tells you that will recur: contact details, right to work, education, dates, and what they are looking for. If they give you a CV, read it into the profile.
 

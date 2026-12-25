@@ -18,6 +18,8 @@ current version on real forms, some of which the agent is never shown. If it pas
 ```mermaid
 flowchart LR
   A[You pick a job] --> B[Survey<br/>reads every question]
+  B --> T[Test fill<br/>with an invented person's answers]
+  T -->|it breaks| R[A research agent<br/>starts on it]
   B --> C[Your agent<br/>asks what is missing]
   C --> D[Fill<br/>in Chrome, in the cloud]
   D --> E[Check<br/>plain code re-reads the form]
@@ -27,6 +29,9 @@ flowchart LR
 The survey and the fill are separate agents. The survey produces a record of the form: each question, its options, and a small
 piece of Playwright code that reads that question's current value back from the page. After the fill, ordinary code runs those
 readers and compares what the form holds with what you answered. The model that filled the form doesn't mark its own work.
+
+While your agent talks to you, Secretary tries the form with an invented person's answers, and never submits. A form it can't fill yet is
+found then, and an agent starts on it, before your own answers are at stake. This is on once you have set up the research agent.
 
 An application is always in one of these states, and the rules in
 [`convex/apply/application.ts`](convex/apply/application.ts) are the only thing that can move it:
@@ -55,7 +60,7 @@ You can also say you applied, or have the form read again, at almost any point.
 
 ```mermaid
 flowchart LR
-  A[A form fails] --> B[Incident<br/>and GitHub issue]
+  A[A form can't be<br/>read or filled] --> B[Incident<br/>and GitHub issue]
   B --> C[A research agent claims it<br/>one sandbox, a spending limit]
   C --> D[Pull request]
   D --> E[Evaluation<br/>old and new, side by side]
@@ -88,7 +93,8 @@ agent's attempts. The third passed, and a person merged it, as was the rule then
 - **A fill with a real person's answers has a restricted network.** It can reach the form's own site, the hosts that the form
   used when it was surveyed with nobody's data, and Secretary's records. A host the page itself uses could still receive data.
 - **Everything has a cost attached**: each model call and sandbox is recorded with what set it off. Getting better stops at $10 in any
-  24 hours unless you change it. Ask your agent what Secretary has spent, what is left of that, and how to change it.
+  24 hours unless you change it. Ask your agent what Secretary has spent, what is
+  left of that, what is being fixed, or to run fewer research agents.
 
 ## Reading the code
 
@@ -165,7 +171,7 @@ Other agents have to look.
 ## Limits
 
 - It reads single-page forms. Applications that need an account or run over several pages aren't supported.
-- Its test pool is small: 22 forms, mostly on Greenhouse and Ashby. It will meet forms it can't handle.
+- It has met few forms so far, mostly on Greenhouse and Ashby. It will meet forms it can't handle.
 - Some Greenhouse forms fail, mostly those with US equal-opportunity questions. A fix passed
   its evaluation, but credits ran out partway through, so it has to be run again.
 - Models make mistakes. Read the filled form before you submit it.

@@ -115,7 +115,11 @@ and its issues, comments, pull requests and merges carry the app's name.
    openssl pkcs8 -topk8 -nocrypt -in <the .pem file> | npx convex env set RESEARCHER_APP_KEY
    ```
 
-`npx convex run improve/incidents:queue` lists the incidents its sessions choose from. Each session's log, conversation and video are kept
+Up to 3 sessions run at once. They change that by asking their agent, which can also stop new ones (`save_settings`, `agents`).
+From then on, Secretary also tries each form it reads with an invented person's answers, never submitting, so that what it can't fill is
+found before the applicant's own answers are at stake.
+
+`npx convex run improve/incidents:queue` lists the incidents its sessions choose from; their agent can say how each is going (`list_repairs`). Each session's log, conversation and video are kept
 in Convex.
 
 ## Optional settings
@@ -128,9 +132,8 @@ Set with `npx convex env set`.
 | `PUBLIC_URL` | A domain of their own that passes `/review`, `/review/ping` and `/upload` on to the deployment |
 | `TESTDATA_MODEL` | The model that invents test applicants |
 | `RUN_CONCURRENCY` | Surveys and fills at once (8; E2B's free plan allows 10 sandboxes, research sessions and open reviews included) |
-| `RESEARCH_SESSIONS` | Research sessions at once (3; 0 stops them) |
 | `SESSION_USD`, `SESSION_MIN` | The most one session may spend ($5) and last (50 minutes; a sandbox lasts 60) |
-| `RESEARCH_DAY_USD` | The most research may spend in any 24 hours, in dollars (10). Their agent can say how much is left: `get_spending` |
+| `RESEARCH_DAY_USD` | The most research, test fills included, may spend in any 24 hours, in dollars (10). Their agent can say how much is left: `get_spending` |
 
 <!-- BEGIN:convex-agent-rules -->
 

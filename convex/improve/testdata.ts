@@ -1,7 +1,8 @@
 "use node";
 // Test data. One model call invents a person; one more answers a form's schema as them.
 // Code checks the answers against the schema and asks again with the error. Both sides of an evaluation
-// answer as the same person, from the same packet when their observations agree on the schema.
+// answer as the same person, from the same packet when their observations agree on the schema. A test fill (testfill.ts) and a
+// researcher's trial use one person each.
 import { createHash } from "node:crypto";
 import OpenAI from "openai";
 import { PDFDocument, StandardFonts } from "pdf-lib";
@@ -96,13 +97,29 @@ export const forEvaluation = internalAction({
   },
 });
 
-/** A test packet for a trial fill of these questions: the form's own if it has one, else a new one. */
+/** A test packet for one fill of these questions: the form's own if it has one, else a new one. */
+async function onePacket(ctx: ActionCtx, formId: Id<"forms">, questions: Question[]): Promise<Id<"testPackets">> {
+  const schema = schemaKey(questions);
+  return (await ctx.runQuery(internal.improve.lab.testPacket, { formId, schema }))
+    ?? (await ctx.runMutation(internal.improve.lab.saveTestPacket, { formId, schema, ...(await packet(ctx, questions, await makePerson(ctx))) }));
+}
+
+/** For a researcher's trial fill. */
 export const forTrial = internalAction({
   args: { formId: v.id("forms"), questions: v.any() },
-  handler: async (ctx, { formId, questions }): Promise<Id<"testPackets">> => {
-    const schema = schemaKey(questions);
-    return (await ctx.runQuery(internal.improve.lab.testPacket, { formId, schema }))
-      ?? (await ctx.runMutation(internal.improve.lab.saveTestPacket, { formId, schema, ...(await packet(ctx, questions, await makePerson(ctx))) }));
+  handler: (ctx, { formId, questions }): Promise<Id<"testPackets">> => onePacket(ctx, formId, questions),
+});
+
+/** For the test fill of a form just read, which is then queued. */
+export const forTestFill = internalAction({
+  args: { observationId: v.id("observations") },
+  handler: async (ctx, { observationId }): Promise<void> => {
+    try {
+      const form = await ctx.runQuery(internal.improve.testfill.needs, { observationId });
+      if (form) await ctx.runMutation(internal.improve.testfill.queue, { observationId, testPacketId: await onePacket(ctx, form.formId, form.questions) });
+    } catch (e) {
+      await ctx.runMutation(internal.improve.testfill.noAnswers, { observationId, reason: `test data: ${e}` });
+    }
   },
 });
 

@@ -1,8 +1,9 @@
 // One open survey and one open fill incident can coexist per form. Researchers choose between them (research.ts), and see first
 // those an application waits on; which do is read from the applications, never kept here. A survey failure blocks applicants awaiting a reading, and successful reading resolves it.
-// A fill failure can be investigated with synthetic data while the applicant reviews or chooses a retry.
+// A fill failure comes from the test fill of a form just read (testfill.ts) or from the applicant's own, and can be investigated
+// with synthetic data while the applicant answers, reviews or chooses a retry.
 // A kept synthetic fix resolves a fill incident only after issues.ts confirms its exact tree is current.
-// A held-out form leaves the held-out set when an applicant needs a fix, but background discovery cannot reveal it.
+// A held-out form leaves the held-out set when an applicant needs a fix, but a survey or fill no one waits on cannot reveal it.
 // Researchers get public facts only. GitHub, which anyone may read, is not told where the applicant is applying (`isPrivate`).
 import { v } from "convex/values";
 import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "../shared/functions";
@@ -29,9 +30,13 @@ export async function incidentOf(ctx: QueryCtx, formId: Id<"forms">, kind: "surv
 const observing = async (ctx: QueryCtx, formId: Id<"forms">) =>
   (await ctx.db.query("applications").withIndex("by_form", (q) => q.eq("formId", formId)).collect()).filter((a) => a.state.kind === "observing");
 
-/** Those an application waits on first, then the oldest. A fill incident always comes from an application. */
+/** Applications on the form that are neither submitted nor closed. */
+export const liveApplications = async (ctx: QueryCtx, formId: Id<"forms">) =>
+  (await ctx.db.query("applications").withIndex("by_form", (q) => q.eq("formId", formId)).collect()).filter((a) => a.state.kind !== "applied" && a.state.kind !== "closed");
+
+/** Those an application waits on first, then the oldest: one being read, or, for a fill, any not yet submitted. */
 export async function byNeed(ctx: QueryCtx, incidents: Doc<"incidents">[]) {
-  const all = await Promise.all(incidents.map(async (inc) => ({ inc, waiting: inc.kind === "fill" || (await observing(ctx, inc.formId)).length > 0 })));
+  const all = await Promise.all(incidents.map(async (inc) => ({ inc, waiting: (await (inc.kind === "fill" ? liveApplications : observing)(ctx, inc.formId)).length > 0 })));
   return all.sort((a, b) => Number(b.waiting) - Number(a.waiting) || a.inc._creationTime - b.inc._creationTime);
 }
 
@@ -68,8 +73,8 @@ function publicAddress(raw: string) {
   let path: string;
   try { path = decodeURIComponent(url.pathname); } catch { return false; }
   if (/@|(?:^|\/)(?:token|secret|invite|session|auth)(?:\/|$)/i.test(path)) return false;
-  // The discoverer emits these deterministic public paths. Their long human-readable title slugs
-  // can resemble opaque tokens, so permit only the documented posting route shapes.
+  // These systems' public postings have long human-readable title slugs, which can resemble opaque
+  // tokens, so permit only the documented posting route shapes.
   if (url.hostname === "jobs.smartrecruiters.com" && /^\/[\w-]+\/\d{8,}-[a-z0-9-]+$/i.test(path)) return true;
   if (/^[a-z0-9-]+\.wd\d+\.myworkdayjobs\.com$/i.test(url.hostname)
     && /^\/[\w-]+\/job\/[\w-]+\/[\w-]+_R[\w-]+$/i.test(path)) return true;
@@ -78,7 +83,7 @@ function publicAddress(raw: string) {
 
 /** A public-safe diagnosis from the sealed checker. Never copy a fill's errors, packet, handover, statuses or files. */
 export function fillProblem(run: { error?: string; coreError?: string; result?: Partial<FillScore> }) {
-  if (run.coreError) return "The sealed core could not complete an applicant fill.";
+  if (run.coreError) return "The sealed core could not complete the fill.";
   if (run.error) return "The fill execution ended before a review was available.";
   const result = run.result;
   if (!result) return "The fill ended without independent checker evidence.";
@@ -87,12 +92,13 @@ export function fillProblem(run: { error?: string; coreError?: string; result?: 
   return null;
 }
 
+/** A fill for the applicant, or the test fill before it, went wrong: its incident opens or stays open. Of a test fill they
+ * did not ask for, they are told when the incident opens; of their own, by whoever ended it. */
 export async function fillFailed(ctx: MutationCtx, run: Doc<"runs">, problem: string) {
-  if (!run.applicationId) return;
   const form = (await ctx.db.get(run.formId))!;
   if (form.closed) return;
   if (!publicAddress(form.url)) {
-    await report(ctx, "core", "An applicant fill needs investigation, but its address contains private or unverified URL parameters; use the private run records.");
+    await report(ctx, "core", "A fill needs investigation, but its address contains private or unverified URL parameters; use the private run records.");
     return;
   }
   if (run.coreError) await report(ctx, "core", "A sealed-core error prevented an applicant fill. Investigate the private run records.");
@@ -101,6 +107,7 @@ export async function fillFailed(ctx: MutationCtx, run: Doc<"runs">, problem: st
     await ctx.db.patch("incidents", existing._id, { version: run.version, problem, lastFailureAt: Date.now(), failures: existing.failures + 1 });
   } else {
     await ctx.db.insert("incidents", { formId: run.formId, kind: "fill", status: "open", version: run.version, problem, lastFailureAt: Date.now(), failures: 1 });
+    if (!run.applicationId) for (const app of await liveApplications(ctx, run.formId)) await publish(ctx, "testFillFailed", app._id);
   }
   if (form.holdout) await release(ctx, form);
   await post(ctx, "core", `Fill incident on form ${run.formId}. ${problem}`);
@@ -210,12 +217,10 @@ export const confirmFillFix = internalMutation({
     if (!e?.incidentId || e.status !== "done" || !e.verdict?.kept || e.current === base) return false;
     const inc = await ctx.db.get(e.incidentId);
     if (!inc || inc.kind !== "fill" || inc.status !== "open" || e._creationTime < (inc.lastFailureAt ?? inc._creationTime)) return false;
-    // Do not reopen a real applicant browser. Only notify if the original care is still relevant.
+    // Do not reopen a real applicant browser. Only notify those who may still fill it.
     await resolve(ctx, inc.formId, `synthetic fix passed the keep rule and its exact tree is current (${base.slice(0, 10)})`, "fill");
-    for (const app of await ctx.db.query("applications").withIndex("by_form", (q) => q.eq("formId", inc.formId)).collect()) {
-      const run = app.state.kind === "ready" && app.runId ? await ctx.db.get(app.runId) : null;
-      if (run && fillProblem(run)) await publish(ctx, "fillFixed", app._id);
-    }
+    for (const app of await liveApplications(ctx, inc.formId))
+      if (app.state.kind === "answering" || app.state.kind === "ready") await publish(ctx, "fillFixed", app._id);
     return true;
   },
 });

@@ -183,7 +183,7 @@ export const ownerStatus = internalQuery({
     const forms = await ctx.db.query("forms").collect();
     const url = new Map(forms.map((f) => [f._id, f.url]));
     return {
-      research: { on: researchOn(), dayLeftUsd: await researchLeft(ctx) },
+      research: { on: await researchOn(ctx), dayLeftUsd: await researchLeft(ctx) },
       forms: forms.map((f) => ({ id: f._id, url: f.url, system: f.system, holdout: f.holdout, closed: f.closed })),
       runs: (await ctx.db.query("runs").collect()).map((r) => ({ id: r._id, kind: r.kind, status: r.status, form: url.get(r.formId), version: r.version.slice(0, 10),
         trial: !!r.trial, evaluation: r.evaluationId, side: r.side, error: (r.error ?? r.coreError)?.slice(0, 300), core: !!r.coreError,

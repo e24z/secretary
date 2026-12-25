@@ -27,6 +27,9 @@ export async function currentVersion(ctx: QueryCtx): Promise<string> {
   return b.sha;
 }
 
+/** Secretary trying a form it has just read, with invented answers (improve/testfill.ts). */
+export const isTestFill = (r: Doc<"runs">) => r.kind === "fill" && !r.applicationId && !r.trial && !r.evaluationId;
+
 export async function queueRun(ctx: MutationCtx, run: Omit<Doc<"runs">, "_id" | "_creationTime" | "status" | "secret" | "files">) {
   const id = await ctx.db.insert("runs", { ...run, status: "queued", secret: randomToken(), files: [] });
   await launchSoon(ctx);

@@ -26,32 +26,34 @@ export async function ofSession(ctx: MutationCtx, s: Doc<"research">) {
   await ctx.db.insert("costs", { trigger: "research", what: "box", seconds, usd: boxUsd(seconds) });
 }
 
+/** How many research sessions may run at once: the applicant's agent sets it (save_settings), and 0 stops new ones. */
+export const sessionLimit = async (ctx: QueryCtx) => (await ctx.db.query("applicant").unique())?.settings?.agents ?? 3;
 /** Whether Secretary works on itself: it has its GitHub App, and its sessions aren't set to none. */
-export const researchOn = () => !!process.env.RESEARCHER_APP_KEY && process.env.RESEARCH_SESSIONS !== "0";
+export const researchOn = async (ctx: QueryCtx) => !!process.env.RESEARCHER_APP_KEY && await sessionLimit(ctx) > 0;
 const dayLimit = () => Number(process.env.RESEARCH_DAY_USD ?? 10);
 
 /** What Secretary may still spend on getting better (RESEARCH_DAY_USD in any 24 hours): sessions, their runs and boxes, and
- * practice forms. A run counts once it ends, so those already going when it runs out can take it slightly over. */
+ * test fills. A run counts once it ends, so those already going when it runs out can take it slightly over. */
 export async function researchLeft(ctx: QueryCtx) {
   const rows = await ctx.db.query("costs").withIndex("by_creation_time", (q) => q.gt("_creationTime", Date.now() - 86_400_000)).collect();
   const now = await ctx.db.query("research").withIndex("by_status", (q) => q.eq("status", "running")).collect();
   return dayLimit() - now.reduce((sum, s) => sum + s.costUsd, 0)
-    - rows.reduce((sum, r) => sum + (r.trigger === "research" || r.trigger === "discovery" ? r.usd : 0), 0);
+    - rows.reduce((sum, r) => sum + (r.trigger === "research" ? r.usd : 0), 0);
 }
 
 /** For the owner's agent: what was spent lately, on what, and the limit on research. */
 export const spending = internalQuery({
   args: {},
   handler: async (ctx) => {
-    const usd = (n: number) => Number(n.toFixed(2)), improves = (r: Doc<"costs">) => r.trigger === "research" || r.trigger === "discovery";
+    const usd = (n: number) => Number(n.toFixed(2)), improves = (r: Doc<"costs">) => r.trigger === "research";
     const over = async (days: number) => {
       const rows = await ctx.db.query("costs").withIndex("by_creation_time", (q) => q.gt("_creationTime", Date.now() - days * 86_400_000)).collect();
       const sum = (which: Doc<"costs">[]) => usd(which.reduce((n, r) => n + r.usd, 0));
       return { applyingUsd: sum(rows.filter((r) => !improves(r))), researchUsd: sum(rows.filter(improves)) };
     };
     return { last24Hours: await over(1), last30Days: await over(30),
-      research: { on: researchOn(), limitUsdIn24Hours: dayLimit(), leftUsd: usd(Math.max(0, await researchLeft(ctx))),
-        toChangeLimit: "in their copy of the repository: npx convex env set RESEARCH_DAY_USD <dollars>", toStop: "npx convex env set RESEARCH_SESSIONS 0" },
+      research: { on: await researchOn(ctx), agentsAtOnce: await sessionLimit(ctx), limitUsdIn24Hours: dayLimit(), leftUsd: usd(Math.max(0, await researchLeft(ctx))),
+        toChangeLimit: "in their copy of the repository: npx convex env set RESEARCH_DAY_USD <dollars>", toChangeAgents: "save_settings, agents; 0 stops them" },
       notCounted: "Convex's own bill, and you" };
   },
 });

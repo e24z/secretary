@@ -6,6 +6,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { currentVersion, queueRun, randomToken, surveyPending } from "../shared/lib";
 import { readsGithub } from "./projects";
 import { fillProblem, incidentOf } from "../improve/incidents";
+import { testFillOf, tryFilling } from "../improve/testfill";
 import { formFor, normalizeUrl } from "../shared/forms";
 import { packetErrors, unprepared } from "../shared/packet";
 import { application } from "./application";
@@ -30,17 +31,55 @@ async function tracked(ctx: QueryCtx, id: Id<"applications">) {
 type View = { id: Id<"applications">; url: string; stage: Doc<"applications">["state"]["kind"]; note?: string };
 const view = (a: Doc<"applications">): View => ({ id: a._id, url: a.url, stage: a.state.kind });
 
+/** Every application, those waiting on the applicant first: what each waits for, and how the test fill of its form went. */
 export const listApplications = internalQuery({
   args: {},
-  handler: async (ctx) => (await ctx.db.query("applications").collect()).map(view),
+  handler: async (ctx) => {
+    const all = await Promise.all((await ctx.db.query("applications").collect()).map(async (a) => ({ ...view(a), ...await standing(ctx, a) })));
+    const order = ["applicant", "secretary", "no one"];
+    return all.sort((a, b) => order.indexOf(a.waitingFor) - order.indexOf(b.waitingFor));
+  },
 });
+
+async function standing(ctx: QueryCtx, a: Doc<"applications">): Promise<{ waitingFor: "applicant" | "secretary" | "no one"; next: string; missing?: { key: string; label: string }[]; testFill?: string }> {
+  const stage = a.state.kind;
+  if (stage === "applied") return { waitingFor: "no one", next: "submitted" };
+  if (stage === "closed") return { waitingFor: "no one", next: "the listing has closed" };
+  if (stage === "observing") return { waitingFor: "secretary", next: await incidentOf(ctx, a.formId) ? "it could not read the form, which has gone to be fixed (list_repairs)" : "it is reading the form" };
+  if (stage === "filling") return { waitingFor: "secretary", next: "it is filling the form" };
+  if (stage === "review") return { waitingFor: "applicant", next: "check the filled form and submit it (get_review_link); it closes soon" };
+  const testFill = await tested(ctx, a);
+  if (stage === "ready") return { waitingFor: testFill === FAILED ? "secretary" : "applicant", testFill, next: testFill === FAILED ? "every answer is there, but filling this form is being fixed" : "say they can review now, and Secretary fills it (start_fill)" };
+  const questions = (await ctx.db.get(a.observationId!))!.questions as Question[];
+  return { waitingFor: "applicant", next: "answer what is missing, and approve their CV if one is written for this", missing: missingOf(questions, await packetOf(ctx, a)), testFill };
+}
+
+const FAILED = "failed: Secretary cannot fill this form correctly yet, and it has gone to be fixed (list_repairs)";
+/** Whether Secretary can fill this form, as far as its own try or a fill since has shown. */
+async function tested(ctx: QueryCtx, a: Doc<"applications">) {
+  if (await incidentOf(ctx, a.formId, "fill")) return FAILED;
+  const run = a.observationId ? await testFillOf(ctx, a.observationId) : null;
+  if (!run) return "not tried";
+  if (run.status === "queued" || run.status === "running") return "being tried now with invented answers";
+  return fillProblem(run) ? "not known" : "worked";
+}
+
+/** The saved answers and documents, as a fill is given them. A document not uploaded yet is left out. */
+async function packetOf(ctx: QueryCtx, app: Doc<"applications">) {
+  const packet: Packet = { ...(app.answers ?? {}) };
+  for (const [key, docId] of Object.entries((app.docs ?? {}) as Record<string, Id<"documents">>)) {
+    const doc = await ctx.db.get(docId);
+    if (doc?.sha256) packet[key] = { file: doc.name, sha256: doc.sha256 };
+  }
+  return packet;
+}
 
 /** Track an application by the job listing's address, and observe its form. */
 export const track = internalMutation({
   args: { url: v.string() },
   handler: async (ctx, { url }) => {
     const norm = normalizeUrl(url);
-    const formId = await formFor(ctx, norm); // the applicant's form joins the pool too: practice on it uses test data
+    const formId = await formFor(ctx, norm); // the applicant's form joins the pool too: tests on it use invented answers
     const existing = await ctx.db.query("applications").withIndex("by_form", (q) => q.eq("formId", formId)).first();
     if (existing) return view(existing);
     const { id } = await application.create(ctx, { url: norm, formId }, { type: "TRACK" });
@@ -66,7 +105,8 @@ async function observe(ctx: MutationCtx, id: Id<"applications">) {
   const form = (await ctx.db.get(app.formId))!;
   if (obs && !form.closed) { // one found closed is read again: it may have reopened
     if (app.state.kind !== "answering") await application.send(ctx, id, { type: "FORM_KNOWN" });
-    return ctx.db.patch("applications", id, { observationId: obs._id });
+    await ctx.db.patch("applications", id, { observationId: obs._id });
+    return tryFilling(ctx, obs._id); // if it was read when no one was applying
   }
   if (app.state.kind !== "observing") await application.send(ctx, id, { type: "LOOK_AGAIN" });
   if (await incidentOf(ctx, app.formId)) return WAITING;
@@ -99,12 +139,12 @@ export const profile = internalQuery({
 /** How the applicant wants Secretary to work (convex/schema.ts, applicant.settings). */
 export const settings = internalQuery({
   args: {},
-  handler: async (ctx) => ({ tailor: (await applicant(ctx))?.settings?.tailor ?? null, github: readsGithub() }),
+  handler: async (ctx) => ({ tailor: (await applicant(ctx))?.settings?.tailor ?? null, agents: (await applicant(ctx))?.settings?.agents ?? null, github: readsGithub() }),
 });
 
 export const saveSettings = internalMutation({
-  args: { tailor: v.optional(v.boolean()) },
-  handler: async (ctx, { tailor }) => { if (tailor !== undefined) await saveApplicant(ctx, { settings: { ...(await applicant(ctx))?.settings, tailor } }); },
+  args: { tailor: v.optional(v.boolean()), agents: v.optional(v.number()) },
+  handler: async (ctx, changes) => { await saveApplicant(ctx, { settings: { ...(await applicant(ctx))?.settings, ...changes } }); },
 });
 
 /** Merge facts into the profile; an empty value removes a fact. */
@@ -205,6 +245,7 @@ export const savePacket = internalMutation({
         ? `"${key}" (${q.label}) holds ${holds}, but "${made.name}" (${made._id}) was made for this application: unless they asked for theirs, save that one here once they approve it. Don't make another.`
         : `"${key}" (${q.label}) holds ${holds}. Unless they asked for that, make this role's CV (make_document with this application), show it to them, and save it here once they approve.`);
     }
+    if (!missing.length && await tested(ctx, app) === FAILED) notes.push("Everything is answered, but Secretary cannot fill this form correctly yet, and it is being fixed. Say so to the applicant, and fill it once it is fixed; they can still choose to try now.");
     return { ...view((await ctx.db.get(id))!), missing, ...(notes.length ? { notes } : {}) };
   },
 });
@@ -223,12 +264,7 @@ export const startFill = internalMutation({
     const stage = app.state.kind;
     if (stage !== "ready") throw new ConvexError(`cannot fill at stage ${stage}` + (stage === "answering" ? ": required questions are unanswered (save_packet lists them)" : ""));
     // Also checked here, as the last word before a browser opens.
-    const packet: Packet = { ...(app.answers ?? {}) };
-    for (const [key, docId] of Object.entries((app.docs ?? {}) as Record<string, Id<"documents">>)) {
-      const doc = await ctx.db.get(docId);
-      if (doc?.sha256) packet[key] = { file: doc.name, sha256: doc.sha256 };
-    }
-    const missing = missingOf((await ctx.db.get(app.observationId!))!.questions as Question[], packet);
+    const missing = missingOf((await ctx.db.get(app.observationId!))!.questions as Question[], await packetOf(ctx, app));
     if (missing.length) throw new ConvexError({ message: "required questions are unanswered", missing });
     const form = (await ctx.db.get(app.formId))!;
     const runId = await queueRun(ctx, { kind: "fill", version: await currentVersion(ctx), formId: app.formId, observationId: app.observationId,

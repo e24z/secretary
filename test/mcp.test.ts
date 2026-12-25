@@ -45,7 +45,7 @@ it("keeps the applicant's profile, and tracks an application", async () => {
 
 it("starts with nothing about the applicant, keeps one row of it, and gives a PDF it makes by link", async () => {
   const { t, connect } = world(), call = await connect();
-  expect(JSON.parse((await call("get_profile")).text)).toEqual({ profile: {}, settings: { tailor: null, github: false } });
+  expect(JSON.parse((await call("get_profile")).text)).toEqual({ profile: {}, settings: { tailor: null, agents: null, github: false } });
   await call("save_settings", { tailor: true });
   await call("save_profile", { facts: { name: "Ada" } });
   const made = await call("make_document", { name: "CV", markdown: "# Ada" });
@@ -65,6 +65,18 @@ it("tells the owner's agent what was spent and the limit on research", async () 
   });
   expect(JSON.parse((await (await connect())("get_spending")).text)).toMatchObject({ last24Hours: { applyingUsd: 0.25, researchUsd: 1.5 },
     research: { on: false, limitUsdIn24Hours: 4, leftUsd: 2.5, toChangeLimit: expect.stringMatching(/RESEARCH_DAY_USD/) } });
+});
+
+it("lets the applicant's agent say how many research agents work at once, and see what is being fixed", async () => {
+  const { connect } = world(), call = await connect();
+  vi.stubEnv("RESEARCHER_APP_KEY", "key");
+  expect(JSON.parse((await call("list_repairs")).text)).toMatchObject({ open: [], closedThisWeek: [], agents: { mostAtOnce: 3, startByThemselves: expect.stringMatching(/^yes/) } });
+  await call("save_settings", { tailor: true });
+  expect((await call("save_settings", { agents: 0 })).error).toBe(false);
+  expect((await call("save_settings", { agents: 50 })).error).toBe(true);
+  expect(JSON.parse((await call("get_profile")).text).settings).toMatchObject({ tailor: true, agents: 0 });
+  expect(JSON.parse((await call("list_repairs")).text).agents).toMatchObject({ mostAtOnce: 0, startByThemselves: expect.stringMatching(/^no/) });
+  expect(JSON.parse((await call("get_spending")).text).research).toMatchObject({ on: false, agentsAtOnce: 0 });
 });
 
 it("says what went wrong in words", async () => {
