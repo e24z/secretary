@@ -38,8 +38,10 @@ it("keeps the applicant's profile, and tracks an application", async () => {
   await call("save_profile", { facts: { name: "Ada" } });
   expect(JSON.parse((await call("get_profile")).text).profile).toEqual({ name: "Ada" });
   await t.mutation(internal.improve.lab.setBase, { sha: "v1" });
+  const empty = JSON.parse((await call("list_applications")).text);
   const tracked = await call("track_application", { url: "https://jobs.example.com/acme/1" });
   expect(tracked.error, tracked.text).toBe(false);
+  expect(empty.next).toMatch(/address of a job/); // with nothing tracked, a job is all it asks for
   expect(JSON.parse(tracked.text).next).toMatch(/recurring check of list_applications/); // an agent shown only results still learns how it goes
   expect(JSON.parse((await call("list_applications")).text)).toMatchObject([{ stage: "observing" }]);
 });

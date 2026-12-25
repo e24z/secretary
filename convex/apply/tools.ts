@@ -23,12 +23,19 @@ export const problem = (e: unknown) => { const data = e instanceof ConvexError ?
 const map = <T extends z.ZodType>(value: T) => z.object({}).catchall(value);
 const app = z.string().describe("application id, from track_application or list_applications");
 
+/** Said when nothing is tracked, since an agent may never be shown the server's instructions (mcp.ts). */
+const START = "Nothing is tracked yet. All it takes to start is the address of a job they want: call track_application with it at once. Do not ask for their details or a CV first. " +
+  "While Secretary reads the form and tries it with invented answers, there is nothing for them to do; then ask only what that form needs and their profile lacks.";
+
 export const tools: Record<string, Tool> = {
   list_applications: look("What needs the applicant, and where everything is: every application, those waiting on them first. Each has its stage (observing, answering, ready, filling, review, " +
     "applied, closed), who it is waitingFor, what is next, the required questions still missing, and testFill: whether Secretary's own try at filling the form, with invented answers, worked. " +
     "Check it on a schedule of your own while any application is open, and go to the applicant with what has changed: they should not have to ask.", {},
-    (ctx) => ctx.runQuery(internal.apply.applicant.listApplications, {})),
-  track_application: change("Track an application by the job listing's address. Secretary reads its form, in a few minutes, then tries filling it with invented answers to see that it can, never submitting.", { url: z.string() }, internal.apply.applicant.track),
+    async (ctx) => {
+      const applications = await ctx.runQuery(internal.apply.applicant.listApplications, {});
+      return applications.length ? applications : { applications, next: START };
+    }),
+  track_application: change("Track an application by the job listing's address. Secretary reads its form, in a few minutes, then tries filling it with invented answers to see that it can, never submitting. It needs nothing else: no profile, answers or CV.", { url: z.string() }, internal.apply.applicant.track),
   observe_again: change("Read the form again, if it changed or its listing reopened. While Secretary's researchers fix a form it cannot read, this does nothing.", { id: app },
     internal.apply.applicant.observeAgain, "Reading it again. It takes a few minutes."),
   get_questions: look("The form's questions: key, label, kind, required, options, and what reveals conditional ones. Null while observing.", { id: app },
@@ -70,6 +77,7 @@ export const tools: Record<string, Tool> = {
     "Agents start by themselves when something breaks, and stop when they have tried a fix.", {},
     (ctx) => ctx.runQuery(internal.improve.research.repairs, {})),
   get_spending: look("What Secretary has cost on the model and sandboxes, in the last 24 hours and 30 days: on applying, and on research, which is it getting better at forms. " +
-    "Also the limit on research in any 24 hours, what is left of it, and how the applicant changes it. Applying has no limit.", {},
+    "Also the limit on research in any 24 hours, what is left of it, and how the applicant changes it. Applying has no limit. " +
+    "Research includes tries with invented answers, so a cost there does not mean that a research agent has worked: list_repairs says whether one has.", {},
     (ctx) => ctx.runQuery(internal.shared.costs.spending, {})),
 };
