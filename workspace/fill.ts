@@ -7,6 +7,7 @@ import { fillAshbyForm, isAshbyJobBoard } from "./ashby";
 import { greenhouseFillBrief, isGreenhouseJobBoard, observeGreenhouseAttachments } from "./greenhouse";
 import { fillGreenhouseForm } from "./greenhouse-form";
 import type { Question } from "./readers";
+import { fillWorkableWidgets, isWorkableJobBoard, workableFillBrief } from "./workable";
 
 export const brief = `You are the filler. You fill a job application form from the applicant's packet.
 The form is open in the browser. The packet is ./packet.json: answers keyed by question key; each document answer
@@ -19,6 +20,8 @@ If you learn something your skills do not say, write it to ./out/notes.md, never
 export async function fill(job: { url: string; questions: Question[]; packet: Record<string, unknown>; files: Record<string, string> },
   config: { model: string; reasoning: string }, cwd: string) {
   const greenhouse = isGreenhouseJobBoard(job.url);
+  const workable = isWorkableJobBoard(job.url);
+  let workableHandled: { key: string; reason?: string }[] = [];
   if (greenhouse) {
     const page = await frontPage();
     const handover = await fillGreenhouseForm(page, job.questions, job.packet, job.files);
@@ -27,6 +30,8 @@ export async function fill(job: { url: string; questions: Question[]; packet: Re
   } else if (isAshbyJobBoard(job.url)) {
     const handover = await fillAshbyForm(await frontPage(), job.questions, job.packet, job.files);
     if (handover) return handover;
+  } else if (workable) {
+    workableHandled = await fillWorkableWidgets(await frontPage(), job.questions, job.packet).catch(() => []);
   }
 
   const packet: Record<string, unknown> = { ...job.packet };
@@ -38,7 +43,8 @@ export async function fill(job: { url: string; questions: Question[]; packet: Re
     unfilled: { type: "array", items: { type: "object", properties: { key: { type: "string" }, reason: { type: "string" } } } },
     closed: { type: "string", description: "only if the posting is closed: what the page says" } } });
   await runAgent({ ...config, cwd, skills: `${import.meta.dirname}/skills`, browser: true, tools: [finish.tool],
-    prompt: `${brief}${greenhouse ? greenhouseFillBrief : ""}\n\nTask: fill the form at ${job.url}, open in the browser, from ./packet.json.` }, finish.done);
+    prompt: `${brief}${greenhouse ? greenhouseFillBrief : workable ? workableFillBrief : ""}${workableHandled.length
+      ? `\nThese Workable keys have already been handled; do not re-enter them. Include any listed reason in finish: ${JSON.stringify(workableHandled)}` : ""}\n\nTask: fill the form at ${job.url}, open in the browser, from ./packet.json.` }, finish.done);
   if (!finish.done()) throw new Error("the filler stopped without handing over");
   return finish.value() as { unfilled?: { key: string; reason: string }[]; closed?: string };
 }
