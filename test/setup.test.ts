@@ -81,12 +81,12 @@ describe("the page", () => {
     await t.mutation(internal.shared.setup.say, { what: "CHATGPT", again: true });
     expect((await visit("/connect")).html).toContain("Get a code");
     await moved("CHATGPT");
-    expect((await visit("/connect")).html).toMatch(/Done: GitHub, E2B, ChatGPT[\s\S]*about to ask to connect/);
+    expect((await visit("/connect")).html).toMatch(/class=done>GitHub<svg[\s\S]*class=done>E2B<svg[\s\S]*class=done>ChatGPT<svg[\s\S]*about to ask to connect/);
 
     await agent("r1");
     expect(await t.mutation(internal.shared.setup.waiting, { request: "r1" })).toBe(true);
     const asks = (await visit("/connect")).html;
-    expect(asks).toMatch(/Let Muse use your Secretary\?[\s\S]*muse\.test/);
+    expect(asks).toMatch(/Let <mark>Muse<\/mark> use your Secretary\?[\s\S]*muse\.test/);
     expect(asks).not.toContain("name=key");
     expect((await visit("/connect", { say: "yes", request: "r1" })).to).toMatch(/^https:\/\/muse\.test\/back\?code=/);
     expect((await visit("/connect")).status).toBe(404); // over
@@ -100,12 +100,12 @@ describe("the page", () => {
     expect((await visit("/connect?request=r1")).html).not.toContain("E2B"); // a stranger with a request sees the question alone
     expect((await visit("/connect", { say: "yes", request: "r1" })).status).toBe(403);
     expect((await visit("/connect", { say: "yes", request: "r1", key: await t.mutation(internal.apply.signin.code, {}) })).to).toBe("/connect");
-    expect((await visit("/connect")).html).toMatch(/E2B[\s\S]*Let Muse use/);
+    expect((await visit("/connect")).html).toMatch(/E2B[\s\S]*Let <mark>Muse<\/mark> use/);
     await moved("E2B_API_KEY");
     vi.useFakeTimers({ now: Date.now() + 11 * 60_000, toFake: ["Date"] }); // the agent's question ended meanwhile
     expect((await visit("/connect", { say: "yes", request: "r1" })).html).toMatch(/about to ask to connect/);
     await agent("r2");
-    expect((await visit("/connect?request=r2")).html).toMatch(/Let Muse use/); // known by now, so no second code
+    expect((await visit("/connect?request=r2")).html).toMatch(/Let <mark>Muse<\/mark> use/); // known by now, so no second code
     forget();
     expect((await visit("/connect", { say: "yes", request: "r2" })).status).toBe(403);
   });

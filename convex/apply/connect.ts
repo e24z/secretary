@@ -18,8 +18,19 @@ const COOKIE = "__Host-setup", site = () => process.env.CONVEX_SITE_URL!;
 const tokenOf = (req: Request) => new RegExp(`(?:^|; )${COOKIE}=(\\w+)`).exec(req.headers.get("cookie") ?? "")?.[1];
 const session = async (ctx: ActionCtx, req: Request) => { const t = tokenOf(req), r = t ? await ctx.runQuery(internal.shared.setup.allowed, { t }) : null; return r && { ...r, t: t! }; };
 
-const show = (body: string, status = 200) => page(`<div style="max-width:32em;margin:2em auto;padding:0 1.5em"><style>button,.b{font:inherit} .b{display:inline-block;padding:.3em .7em;border:1px solid #777;border-radius:3px;background:#eee;color:#000;text-decoration:none}
-  h3{margin:1.8em 0 .3em} .ok{color:#060} .no{color:#a00;font-weight:600} input[type=password]{width:100%;font:inherit;padding:.4em;box-sizing:border-box;margin:.4em 0}</style>${body}</div>`, status, true);
+// The look is that of the Secretary reel: black on white, Arial drawn a little narrow, square boxes, and one colour, for what is done or matters.
+const STYLE = `.p{max-width:27em;margin:0 auto;padding:1.5em 1.25em 3em;font:16px/1.45 Arial,Helvetica,sans-serif;color:#000;overflow-wrap:break-word;-webkit-text-size-adjust:100%} .p *{box-sizing:border-box}
+  .name{display:inline-block;background:#1fd1c4;padding:0 .2em .06em;font-size:1.5em;line-height:1.25;letter-spacing:-.03em;transform:scaleX(.9);transform-origin:0 0}
+  h2,h3{font-weight:400;transform:scaleX(.9);transform-origin:0 0;width:111%;letter-spacing:-.02em;line-height:1.12} h2{font-size:2.1em;margin:.7em 0 .5em} h2 span{text-transform:lowercase} h3{font-size:1.45em;margin:0 0 .5em}
+  p{margin:.8em 0} small{color:#6b6b6b;font-size:.875em} small b{color:#000} b{font-weight:700} a{color:#000;text-underline-offset:.15em} mark{background:#1fd1c4;color:#000;padding:0 .2em}
+  .box{border:1.5px solid #000;padding:1.1em 1.1em .5em;margin:.75em 0}
+  .done{display:flex;align-items:center;justify-content:space-between;border:1.5px solid #d4d4d4;height:3em;padding-left:1.1em;margin:.5em 0} .done svg{background:#1fd1c4;flex:none;width:3em;height:3em;margin:-1.5px;fill:none;stroke:#000;stroke-width:2.5}
+  .done:last-of-type path{stroke-dasharray:30;animation:tick .4s .2s cubic-bezier(.22,.8,.24,1) backwards} @keyframes tick{from{stroke-dashoffset:30}} @media (prefers-reduced-motion:reduce){.done path{animation:none!important}}
+  button,.b{display:inline-block;font:inherit;line-height:1.2;min-height:2.75em;padding:.7em 1.2em;margin:.2em .3em .2em 0;border:1.5px solid #000;border-radius:0;background:#000;color:#fff;text-decoration:none;cursor:pointer;-webkit-appearance:none}
+  button:active,.b:active{background:#1fd1c4;border-color:#1fd1c4;color:#000} button[value=no]{background:#fff;color:#000} :focus-visible{outline:3px solid #1fd1c4;outline-offset:2px}
+  input[type=password]{display:block;width:100%;height:2.9em;font:inherit;padding:0 .8em;margin:.6em 0;border:1.5px solid #6b6b6b;border-radius:0;background:#fff;color:#000}
+  .code{background:#1fd1c4;font-size:1.9em;line-height:1;letter-spacing:.06em;padding:.55em .3em;text-align:center} .no{color:#b00020;font-weight:700}`;
+const show = (body: string, status = 200) => page(`<style>${STYLE}</style><div class=p><div class=name>secretary</div>${body}</div>`, status, true);
 const go = (to: string, t?: string) => new Response(null, { status: 303, headers: { location: to, "cache-control": "no-store", "referrer-policy": "no-referrer",
   ...(t ? { "set-cookie": `${COOKIE}=${t}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=86400` } : {}) } }); // Lax: they come back from GitHub
 const ENDED = "<p>This page has ended. If you were done, go back to your agent. If not, ask it for a new link.</p>";
@@ -31,11 +42,11 @@ const yesNo = `<button name=say value=yes>Allow</button> <button name=say value=
 async function question(ctx: ActionCtx, id: string, wrong = false) {
   const r = await asking(ctx, id);
   return !r ? show("<p>This request has ended. Connect again from your agent.</p>", 404) : show(`<form method=post action="/connect">
-    <h2>Let ${esc(r.name)} use your Secretary?</h2>${may}
+    <h2><span>Let</span> <mark>${esc(r.name)}</mark> <span>use your Secretary?</span></h2>${may}
     <p>Say yes only if you just asked it to connect. The name is what it calls itself; you will be sent to <b>${esc(r.to)}</b>.</p>
     <input type=hidden name=request value="${esc(id)}"><input type=text name=username value=Secretary autocomplete=username hidden>
     <p><label>The one-time code from the agent that set this up, or your Secretary key<br><input type=password name=key autocomplete=current-password autofocus></label>
-    ${wrong ? "<br><span class=no>That isn't the key, or a code that still works.</span>" : ""}<br><small>For a code, ask that agent to run <code>npm run connect</code>. A code works once.</small></p>
+    ${wrong ? "<br><span class=no>That isn't the key, or a code that still works.</span><br>" : ""}<small>For a code, ask that agent to run <code>npm run connect</code>. A code works once.</small></p>
     ${yesNo}</form>`, wrong ? 403 : 200);
 }
 
@@ -65,7 +76,7 @@ function github(r: Setup) {
 
 function chatgpt(r: Setup) {
   const said = r.notes.CHATGPT ? JSON.parse(r.notes.CHATGPT) as { url: string; code: string } : null;
-  if (said) return `<p>${out(said.url, "Open ChatGPT", true)}, sign in, and enter this code:</p><p style="font-size:1.6em;letter-spacing:.08em"><b>${esc(said.code)}</b></p>
+  if (said) return `<p>${out(said.url, "Open ChatGPT", true)}</p><p>Sign in there, and enter this code:</p><p class=code>${esc(said.code)}</p>
     <p><small>It lasts 15 minutes. ChatGPT warns about codes from other people: this one is from Codex on your own agent's machine. This page moves on by itself.</small></p>`;
   if (r.has.includes("CHATGPT")) return "<p>Getting a code. This takes a few seconds.</p>";
   return `<p>The model runs on your ChatGPT plan (Plus or Pro), and shares its limits with your own use, also in the background.</p>
@@ -82,14 +93,14 @@ async function setUp(ctx: ActionCtx, r: Setup, wrong: string[] = []) {
     const note = w !== "CHATGPT" && r.notes[w] ? `<p class=no>${esc(r.notes[w])}</p>` : "";
     const body = w === "GITHUB" ? github(r) : w === "CHATGPT" ? chatgpt(r) : r.has.includes(w) ? "<p>Saving.</p>" : `<form method=post action="/connect"><p><label>${KEYS[w].how()}
       <input type=password name=${w} autocomplete=off></label>${wrong.includes(w) ? "<br><span class=no>That key doesn't work. Copy the whole of it.</span><br>" : ""}<button name=do value=save>Save</button></p></form>`;
-    return `<h3>${title[w]}</h3>${note}${body}`;
+    return `<section class=box><h3>${title[w]}</h3>${note}${body}</section>`;
   }).join("");
-  const done = r.done.length ? `<p class=ok>Done: ${r.done.map((w) => title[w]).join(", ")}.</p>` : "";
+  const done = r.done.map((w) => `<div class=done>${title[w]}<svg viewBox="-6 0 36 24" role=img aria-label=Done><path d="M4 13L10 19L21 5"/></svg></div>`).join("");
   const asks = r.request ? await asking(ctx, r.request) : null;
-  const last = asks ? `<h3>Let ${esc(asks.name)} use your Secretary?</h3>${may}<p>${r.wants.length ? "Do the rest first: this takes you away from the page. " : ""}You will be sent to <b>${esc(asks.to)}</b>.</p>
-    <form method=post action="/connect"><input type=hidden name=request value="${esc(r.request!)}">${yesNo}</form>`
-    : r.wants.length ? "" : "<h3>Your agent</h3><p>That is all it needs from you. Your agent is about to ask to connect: its question appears here, or it sends you a link.</p>";
-  return show(`<h2>Set up your Secretary</h2><p>What you enter goes to your own copy, at <b>${esc(new URL(site()).host)}</b>, not into the chat, and is never shown again.</p>${done}${steps}${last}
+  const last = asks ? `<section class=box><h3>Let <mark>${esc(asks.name)}</mark> use your Secretary?</h3>${may}<p>${r.wants.length ? "Do the rest first: this takes you away from the page. " : ""}You will be sent to <b>${esc(asks.to)}</b>.</p>
+    <form method=post action="/connect"><input type=hidden name=request value="${esc(r.request!)}">${yesNo}</form></section>`
+    : r.wants.length ? "" : "<section class=box><h3>Your agent</h3><p>That is all it needs from you. Your agent is about to ask to connect: its question appears here, or it sends you a link.</p></section>";
+  return show(`<h2><span>Set up your Secretary</span></h2><p>What you enter goes to your own copy, at <b>${esc(new URL(site()).host)}</b>, not into the chat, and is never shown again.</p>${done}${steps}${last}
     <script>const v=${JSON.stringify(version(r)).replace(/</g, "\\u003c")};setInterval(async()=>{if([...document.querySelectorAll("input[type=password]")].some(i=>i.value))return;
     const r=await fetch("/connect/state").catch(()=>null);if(r&&r.ok&&await r.text()!==v)location.replace("/connect")},4000)</script>`, wrong.length ? 400 : 200);
 }
