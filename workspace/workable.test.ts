@@ -12,6 +12,10 @@ const phone = { key: "phone", label: "Phone", kind: "text" as const, required: t
 const form = `
 <main><form>
   <div class="iti"><span class="iti__selected-dial-code">+1</span><input id="input_phone" type="tel"></div>
+  <fieldset id="availability" role="radiogroup">
+    <div data-ui="option" role="radio" aria-checked="false"><input type="radio" name="available">Yes</div>
+    <div data-ui="option" role="radio" aria-checked="false"><input type="radio" name="available">No</div>
+  </fieldset>
   <div data-ui="education"><p id="education_label">Education <small>(Optional)</small></p><button type="button" data-ui="add-section">+ Add</button><ul></ul></div>
   <div data-ui="experience"><p id="experience_label">Experience <small>(Optional)</small></p><button type="button" data-ui="add-section">+ Add</button><ul></ul></div>
   <button type="submit">Submit application</button>
@@ -27,6 +31,9 @@ const form = `
     document.querySelector('.iti__selected-dial-code').textContent = '+44';
     const national = target.value.slice(3);
     target.value = national.slice(0, 4) + ' ' + national.slice(4);
+  });
+  for (const option of document.querySelectorAll('[role=radio]')) option.addEventListener('click', () => {
+    for (const other of option.parentElement.children) other.setAttribute('aria-checked', String(other === option));
   });
   const months = 'January February March April May June July August September October November December'.split(' ');
   const display = text => text && months[Number(text.slice(0, 2)) - 1] + ' ' + text.slice(3);
@@ -50,6 +57,8 @@ const form = `
         });
         input.addEventListener('blur', () => { if (digits.length !== 6) input.value = ''; });
       }
+      // Simulate the custom current control missing its first pointer click after a date.
+      row.querySelector('[name=current]')?.addEventListener('click', event => event.preventDefault(), { once: true });
       section.querySelector('ul').prepend(row);
       row.querySelector('[data-ui=cancel-section]').onclick = () => { row.remove(); add.disabled = false; };
       row.querySelector('[data-ui=save-section]').onclick = () => {
@@ -104,6 +113,16 @@ test("Workable opens the editor only to inspect it, then saves aligned repeat ro
   // The reader reflects the dial prefix actually selected, not the supplied number.
   await page.locator('.iti__selected-dial-code').evaluate(el => el.textContent = '+1');
   assert.equal((await check(page, questions, packet, before)).statuses.phone, "mismatch");
+}));
+
+test("Workable clicks a custom radio wrapper and verifies the reader", () => withPage(async page => {
+  const question = {
+    key: "available", label: "Available?", kind: "choice" as const, required: true, options: ["Yes", "No"], locator: "#availability",
+    reader: `return await page.locator('#availability [aria-checked="true"]').textContent();`,
+  };
+  assert.deepEqual(await fillWorkableWidgets(page, [question], { available: "Yes" }), [{ key: "available" }]);
+  assert.deepEqual((await runReaders(page, [question])).available, { ok: true, value: "Yes" });
+  assert.equal(await page.evaluate("window.submitted"), false);
 }));
 
 test("Workable leaves a year-only date empty rather than inventing a month", () => withPage(async page => {

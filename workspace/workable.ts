@@ -143,6 +143,16 @@ export async function adaptWorkablePhone(page: Page, questions: Question[]): Pro
 const values = (value: unknown) => typeof value === "string" ? [value] :
   Array.isArray(value) && value.every(v => typeof v === "string") ? value as string[] : [];
 
+async function checkCurrent(editor: Locator) {
+  const input = editor.locator(CURRENT);
+  try { await input.check({ timeout: TIMEOUT }); }
+  catch {
+    // The custom checkbox can miss a click when focus comes from the adjacent date picker.
+    if (!await input.isChecked()) await input.press("Space", { timeout: TIMEOUT });
+    if (!await input.isChecked()) throw new Error("Workable did not check the current-role field");
+  }
+}
+
 /** Fill from the supplied columns, never infer a missing month or overwrite existing rows. */
 async function fillRegion(section: Locator, region: Region, packet: Record<string, unknown>, questions: Question[]) {
   const fields = regions[region];
@@ -178,12 +188,32 @@ async function fillRegion(section: Locator, region: Region, packet: Record<strin
     }
     if (region === "experience" && (/^present$/i.test(columns.find(([name]) => name === "end_date")?.[1][i]?.trim() ?? "") ||
         (current && primary.length === 1 && !columns.find(([name]) => name === "end_date")?.[1][i]?.trim()))) {
-      await editor.locator(CURRENT).check({ timeout: TIMEOUT });
+      await checkCurrent(editor);
     }
     await editor.locator(SAVE).click({ timeout: TIMEOUT });
     await editor.waitFor({ state: "hidden", timeout: TIMEOUT });
   }
   return answered.map(key => ({ key, reason: missing.get(key) }));
+}
+
+async function fillRadios(page: Page, questions: Question[], packet: Record<string, unknown>) {
+  const handled: { key: string }[] = [];
+  for (const q of questions) {
+    const answer = packet[q.key];
+    if (q.kind !== "choice" || q.frame || typeof answer !== "string" || !q.options?.includes(answer)) continue;
+    try {
+      const group = page.locator(q.locator).and(page.locator('main fieldset[role="radiogroup"]'));
+      if (await group.count() !== 1 || !await group.isVisible()) continue;
+      const options = group.locator('[data-ui="option"][role="radio"]');
+      const index = (await options.allTextContents()).map(text => text.trim()).indexOf(answer);
+      if (index < 0 || !await options.nth(index).locator('input[type="radio"]').count()) continue;
+      const option = options.nth(index);
+      if (await option.getAttribute("aria-checked") !== "true") await option.click({ timeout: TIMEOUT });
+      const after = await runReader(page, q);
+      if (after.ok && after.value === answer) handled.push({ key: q.key });
+    } catch { /* leave other choice layouts to the generic filler */ }
+  }
+  return handled;
 }
 
 /** Apply the Workable-specific widgets; the regular filler still handles the rest of the form. */
@@ -206,6 +236,7 @@ export async function fillWorkableWidgets(page: Page, questions: Question[], pac
       if (after.ok && after.value === phone) handled.push({ key: q.key });
     } catch { /* the filler can inspect the live widget */ }
   }
+  handled.push(...await fillRadios(page, questions, packet));
   return handled;
 }
 
@@ -219,5 +250,6 @@ On Workable:
   check the native input[name=current] in the experience editor instead of typing in the end-date field.
 - If a phone answer includes a +country calling code, put the entire answer in #input_phone; the widget splits the
   prefix and formats the national part. Confirm both pieces. Do not guess the country for a national number.
+- For choice groups with custom radio options, click the option wrapper rather than using check(); verify aria-checked.
 - Choose native attachments in the question's file input, not Import resume from (which can overwrite other fields).
 `;
