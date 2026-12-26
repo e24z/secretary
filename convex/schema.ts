@@ -4,7 +4,7 @@
 //   Applying               forms, observations, applications, runs
 //   Getting better         incidents, research, evaluations, testPackets, base, thread, reports
 //   What it all cost       costs
-//   The model's account    chatgpt, codex, quota, pause
+//   The model's account    codex, quota, pause
 //   Setting up             setup, codes
 //
 // Convex adds _id and _creationTime to every row. v.optional means a row may be without it; v.id("runs") points at a row of runs.
@@ -282,19 +282,7 @@ export default defineSchema({
 
   // ---- The model's account ----
 
-  // The owner's sign-in with ChatGPT (shared/chatgpt.ts). One row.
-  chatgpt: defineTable({
-    host: v.string(), // what OpenAI knows this copy as
-    pending: v.optional(v.object({ state: v.string(), verifier: v.string(), nonce: v.string(), until: v.number() })), // a sign-in under way
-    clientId: v.optional(v.string()), // there once they have signed in
-    access: v.optional(v.string()),
-    refresh: v.optional(v.string()),
-    until: v.optional(v.number()), // when the access token ends
-    renewing: v.optional(v.number()), // one renewal at a time, given up on after this
-    ended: v.optional(v.string()), // why OpenAI no longer accepts it: they have to sign in again
-  }),
-
-  // The Codex login in use instead, as the machine it was made on last sent it (shared/codex.ts). One row, there once they choose it.
+  // The Codex login in use, as the machine it was made on last sent it (shared/codex.ts). One row, there once they choose it.
   codex: defineTable({
     access: v.optional(v.string()),
     account: v.optional(v.string()),

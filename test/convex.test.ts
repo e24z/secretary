@@ -1089,75 +1089,18 @@ describe("the queue", () => {
 });
 
 describe("a ChatGPT plan", () => {
-  const secret = (o: object) => `x.${btoa(JSON.stringify(o)).replace(/=+$/, "")}.x`; // as a JWT, unsigned
-  const REDIRECT = "http://127.0.0.1:1455/auth/callback";
-  /** OpenAI, as far as signing in goes. */
-  function openai(refresh: () => Response = () => Response.json({ access_token: "access-2", refresh_token: "refresh-2", expires_in: 3600, scope: "" })) {
-    const calls: Record<string, string>[] = [];
-    let nonce = "";
-    vi.stubGlobal("fetch", async (url: string, o: any = {}) => {
-      if (String(url).endsWith("/v1/models")) return Response.json({ models: [{ slug: "gpt-a" }] });
-      const p = Object.fromEntries(o.body as URLSearchParams) as Record<string, string>;
-      calls.push(p);
-      if (p.grant_type === "refresh_token") return refresh();
-      return Response.json({ access_token: "access-1", refresh_token: "refresh-1", expires_in: 3600, scope: "openid chatgpt.tokens.use.direct", id_token: secret({ nonce, aud: "oaiapp_1" }) });
-    });
-    return { calls, says: (n: string) => { nonce = n; } };
-  }
-  async function signIn(t: T, o: ReturnType<typeof openai>) {
-    const url = new URL((await t.action(internal.shared.chatgpt.begin, {})).url), q = url.searchParams;
-    o.says(q.get("nonce")!);
-    return { q, done: await t.action(internal.shared.chatgpt.finish, { callback: `${REDIRECT}?code=c&state=${q.get("state")}&client_id=oaiapp_1`, models: ["gpt-a", "gpt-b"] }) };
-  }
-  const saved = (t: T) => t.run(async (ctx) => (await ctx.db.query("chatgpt").first())!);
   beforeEach(() => { vi.useFakeTimers(); }); // so that what is scheduled never runs
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
-
-  it("is signed in to without a token leaving, and only by the sign-in that was asked for", async () => {
-    const { t } = await setup(), o = openai();
-    const { q, done } = await signIn(t, o);
-    expect(Object.fromEntries(q)).toMatchObject({ client_id: "dynamic_agent_client", redirect_uri: REDIRECT, resource: "https://api.openai.com/v1", code_challenge_method: "S256" });
-    expect(done).toEqual({ signedIn: true, notOnThisPlan: ["gpt-b"] });
-    expect(o.calls[0]).toMatchObject({ grant_type: "authorization_code", client_id: "oaiapp_1", code: "c", resource: "https://api.openai.com/v1" });
-    const row = await saved(t);
-    expect(row).toMatchObject({ clientId: "oaiapp_1", access: "access-1", refresh: "refresh-1" });
-    expect(row.pending).toBeUndefined();
-    const callback = `${REDIRECT}?code=c&state=other&client_id=oaiapp_1`;
-    await expect(t.action(internal.shared.chatgpt.finish, { callback })).rejects.toThrow(/No sign-in is under way/); // used once
-    const again = new URL((await t.action(internal.shared.chatgpt.begin, {})).url).searchParams;
-    expect(again.get("ext_agent_host_id")).toBe(q.get("ext_agent_host_id"));
-    await expect(t.action(internal.shared.chatgpt.finish, { callback })).rejects.toThrow(/another sign-in/);
-    await expect(t.action(internal.shared.chatgpt.finish, { callback: `${REDIRECT}?code=c&state=${again.get("state")}&client_id=oaiapp_1` })).rejects.toThrow(/answered another sign-in/); // the nonce is the first one's
-  });
-
-  it("is renewed once at a time, keeps what still works when OpenAI is away, and ends when OpenAI refuses", async () => {
-    const { t } = await setup();
-    let answer = () => new Response("busy", { status: 503 });
-    const o = openai(() => answer());
-    await signIn(t, o);
-    const left = (min: number) => t.run(async (ctx) => { await ctx.db.patch((await ctx.db.query("chatgpt").first())!._id, { until: Date.now() + min * 60_000 }); });
-    const take = () => t.mutation(internal.shared.chatgpt.take, { margin: 10 * 60_000 });
-    expect(await take()).toEqual({ access: "access-1" });
-    await left(5);
-    expect(await take()).toMatchObject({ access: "access-1", renew: { refresh_token: "refresh-1" } });
-    expect(await take()).toEqual({ access: "access-1" }); // another is at it
-    await t.mutation(internal.shared.chatgpt.notRenewed, {});
-    await t.action(internal.shared.chatgpt.renew, {}); // away
-    expect(await saved(t)).toMatchObject({ access: "access-1", refresh: "refresh-1" });
-    answer = () => Response.json({ access_token: "access-2", refresh_token: "refresh-2", expires_in: 3600 });
-    await t.action(internal.shared.chatgpt.renew, {});
-    expect(await saved(t)).toMatchObject({ access: "access-2", refresh: "refresh-2", clientId: "oaiapp_1" });
-    await left(5);
-    answer = () => Response.json({ error: "invalid_grant" }, { status: 400 });
-    await expect(t.action(internal.shared.chatgpt.renew, {})).rejects.toThrow(/invalid_grant/);
-    expect(await take()).toMatchObject({ ended: expect.stringMatching(/invalid_grant/) });
-    expect(await t.run(async (ctx) => (await ctx.db.query("reports").collect()).map((r) => r.text))).toEqual([expect.stringMatching(/npm run signin/)]);
-  });
 
   it("is what a box's model calls use, through its relay and with no token in what it is given, and a session starts none while it is at its limit", async () => {
     const { t } = await setup();
     let limited = true;
-    await signIn(t, openai());
+    vi.stubEnv("PLAN_KEY", "k");
+    const post = (login: object) => t.fetch("/plan", { method: "POST", body: JSON.stringify({ login }), headers: { authorization: "Bearer k" } }).then((r) => r.status);
+    const login = { access: "codex-1", account: "acc", until: Date.now() + 3_600_000 };
+    expect(await post(login)).toBe(200);
+    expect(await t.run((ctx) => ctx.db.query("codex").collect())).toEqual([]); // not asked for, so not kept
+    await t.mutation(internal.shared.codex.use, {});
     vi.stubEnv("GITHUB_TOKEN", "x"); vi.stubEnv("SECRETARY_IMAGE", "secretary:test"); vi.stubEnv("CONVEX_CLOUD_URL", "https://cloud.test");
     vi.stubEnv("INFERENCE_BASE_URL", "https://paid.example/v1"); vi.stubEnv("INFERENCE_API_KEY", "sk-paid");
     const asked: string[] = [];
@@ -1175,30 +1118,21 @@ describe("a ChatGPT plan", () => {
     const survey = async () => { await t.action(internal.shared.boxes.run, { id: await t.mutation(internal.improve.lab.trial, { version: "v2", kind: "survey", formId: await form(t, "https://jobs.example.com/acme/1") }), secret: "s", version: "v2", applicant: false }); return e2b.made.at(-1); };
     const model = (box: string) => t.action(api.shared.boxes.model, { box });
     e2b.made.length = 0;
+    await survey().catch(() => {}); // it has not arrived, and nothing else is paid instead
+    expect(e2b.made).toEqual([]);
+    expect(await post(login)).toBe(200);
     expect(await session()).toBeNull();
     expect(e2b.made).toEqual([]);
-    expect(asked.splice(0)).toEqual(["https://api.openai.com/v1/responses Bearer access-1"]);
+    expect(asked.splice(0)).toEqual(["https://chatgpt.com/backend-api/codex/responses Bearer codex-1"]);
     limited = false;
     const made = await survey();
     expect(made.network).toMatchObject({ allowOut: ["*"] });
     expect(made.envs.RELAY).toMatch(/^[0-9a-f]{32}$/);
-    expect(JSON.stringify(made)).not.toContain("access-1");
-    expect(await model(made.metadata.box)).toEqual({ base: "https://api.openai.com/v1", headers: { authorization: "Bearer access-1" }, until: expect.any(Number) });
-    expect(await model("0".repeat(32))).toBeNull(); // no such box
-
-    // The Codex login instead, chosen later, so it is the one used.
-    vi.stubEnv("PLAN_KEY", "k");
-    const post = (login: object) => t.fetch("/plan", { method: "POST", body: JSON.stringify({ login }), headers: { authorization: "Bearer k" } }).then((r) => r.status);
-    const login = { access: "codex-1", account: "acc", until: Date.now() + 3_600_000 };
-    expect(await post(login)).toBe(200);
-    expect((await model(made.metadata.box))!.base).toBe("https://api.openai.com/v1"); // not asked for, so not kept
-    await t.mutation(internal.shared.codex.use, {});
-    await expect(model(made.metadata.box)).rejects.toThrow(/not arrived/); // and nothing else is paid instead
-    expect(await post({ access: "x" })).toBe(400);
-    expect(await post(login)).toBe(200);
+    expect(JSON.stringify(made)).not.toContain("codex-1");
     expect(await model(made.metadata.box)).toEqual({ base: "https://chatgpt.com/backend-api/codex", headers: { authorization: "Bearer codex-1", "chatgpt-account-id": "acc", originator: "secretary" }, until: login.until });
-    await session();
-    expect(asked).toEqual(["https://chatgpt.com/backend-api/codex/responses Bearer codex-1"]);
+    expect(await model("0".repeat(32))).toBeNull(); // no such box
+    await session(); // the model answers again, so the pause ends
+    expect(asked).toHaveLength(1);
 
     // Once it ends, research waits, and the owner is told once.
     const now = async () => (await t.query(internal.shared.costs.spending, {})).research.agentsAllowedNow;
@@ -1209,7 +1143,7 @@ describe("a ChatGPT plan", () => {
     expect(await t.run(async (ctx) => (await ctx.db.query("reports").collect()).map((r) => r.text))).toEqual([expect.stringMatching(/no fresh Codex login/)]);
     await post({ ...login, until: Date.now() + 3_600_000 });
     expect(await now()).toBe(1);
-    await t.action(internal.shared.chatgpt.disconnect, {});
+    expect(await t.mutation(internal.shared.codex.disconnect, {})).toMatch(/no longer uses/);
     expect(await t.run((ctx) => ctx.db.query("codex").collect())).toEqual([]);
   });
 

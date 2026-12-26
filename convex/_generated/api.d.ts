@@ -32,7 +32,6 @@ import type * as improve_researcher from "../improve/researcher.js";
 import type * as improve_testdata from "../improve/testdata.js";
 import type * as improve_testfill from "../improve/testfill.js";
 import type * as shared_boxes from "../shared/boxes.js";
-import type * as shared_chatgpt from "../shared/chatgpt.js";
 import type * as shared_codex from "../shared/codex.js";
 import type * as shared_costs from "../shared/costs.js";
 import type * as shared_forms from "../shared/forms.js";
@@ -81,7 +80,6 @@ declare const fullApi: ApiFromModules<{
   "improve/testdata": typeof improve_testdata;
   "improve/testfill": typeof improve_testfill;
   "shared/boxes": typeof shared_boxes;
-  "shared/chatgpt": typeof shared_chatgpt;
   "shared/codex": typeof shared_codex;
   "shared/costs": typeof shared_costs;
   "shared/forms": typeof shared_forms;

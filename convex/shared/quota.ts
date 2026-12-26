@@ -9,16 +9,14 @@
 // What the applicant asked for is never held back here.
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
-import { signedIn } from "./chatgpt";
-import { keep, lapsed, loginArgs } from "./codex";
-import { inference } from "./chatgpt";
+import { chosen, inference, keep, lapsed, loginArgs } from "./codex";
 import { httpAction, internalAction, internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./functions";
 import { limitWords, probe, type Limit, type Window } from "./limit";
 import { currentVersion, post, report } from "./lib";
 import { researchConfig } from "./repo";
 
-/** Whether model calls use a ChatGPT plan: signed in here, or INFERENCE_BASE_URL is an endpoint in front of one (INFERENCE_PLAN=chatgpt). */
-export const onPlan = async (ctx: QueryCtx) => process.env.INFERENCE_PLAN === "chatgpt" || await signedIn(ctx);
+/** Whether model calls use a ChatGPT plan: by a Codex login, or INFERENCE_BASE_URL is an endpoint in front of one (INFERENCE_PLAN=chatgpt). */
+export const onPlan = async (ctx: QueryCtx) => process.env.INFERENCE_PLAN === "chatgpt" || await chosen(ctx);
 
 // ---- What is used ----
 

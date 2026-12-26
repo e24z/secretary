@@ -6,7 +6,7 @@ export interface Limit { kind: "usage" | "money"; resetsAt?: number }
 
 const seconds = (n: unknown) => typeof n === "number" && Number.isFinite(n) && n > 0 ? n * 1000 : undefined;
 
-/** The limit an error from the model speaks of, or null: a busy model is not a limit. Sign in with ChatGPT never says when it resets. */
+/** The limit an error from the model speaks of, or null: a busy model is not a limit. Not every way to the model says when it resets. */
 export function limitOf(error: any): Limit | null {
   const why = `${error?.type} ${error?.code}`, wait = seconds(error?.resets_in_seconds ?? error?.reset_seconds);
   if (/usage_limit|model_cooldown/u.test(why)) {

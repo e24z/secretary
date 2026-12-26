@@ -10,7 +10,7 @@ import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { internalAction, type ActionCtx } from "../shared/functions";
-import { inference } from "../shared/chatgpt";
+import { inference } from "../shared/codex";
 import { packetErrors, unprepared } from "../shared/packet";
 import { schemaKey, type Packet, type Question } from "../shared/types";
 import { evaluationStage } from "../schema";

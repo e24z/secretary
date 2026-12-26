@@ -82,7 +82,7 @@ that one. Never make a second, and never replace an `MCP_KEY` that is set. Ask t
      code there, and has git here push to it as the app, so you need no sign-in to GitHub. Not a fork: a fork of a public repository can't be private. Secretary runs
      `workspace/` from its `main`, and writes an issue there for each form it can't handle. The research agent would use the same app, so `RESEARCH` is set to `off`.
    - **E2B**: they sign in with GitHub, and paste an API key. It is kept in their own Convex deployment's settings.
-   - **ChatGPT**: they get a code there for Codex on this machine. When it is done, the command that `npm run plan` describes has run once, and is printed. Keep it going, as in "With a Codex login".
+   - **ChatGPT**: they get a code there for Codex on this machine. When it is done, the command that `npm run plan` describes has run once, and is printed. Keep it going, as in "Using a ChatGPT plan".
    The link opens the same page in any browser until an hour after the last thing done there, so if they lose the page, send it again.
 3. **Connect yourself**, when it says everything is in, and not before, as the question lasts 10 minutes. Start your sign-in to the address `npx convex run apply/mcp:address` prints.
    Your question then appears on their page, where they press Allow. The yes is theirs to give, not yours.
@@ -115,13 +115,9 @@ For a person whose model calls should use their ChatGPT plan. First tell them wh
 their own ChatGPT and Codex use, also in the background, for their applications and for research if that is on. It never turns to an API key by itself when
 the plan runs out.
 
-There are two ways to sign in. Use the first, unless no machine will stay on for it.
-
-### With a Codex login
-
 One approval covers the model and what is left of the plan. Codex stays signed in on a machine that is on most of the time, yours or theirs, and that machine sends their Convex
-the present access token, which lasted 10 days when we tried, and never the one that renews it. The calls go to the service Codex itself uses. OpenAI doesn't document that way for other apps, as it
-does the second one; say so if they ask.
+the present access token, which lasted 10 days when we tried, and never the one that renews it. The calls go to the service Codex itself uses. OpenAI doesn't document
+that way for other apps; say so if they ask. With no machine that stays on, use an API key instead.
 
 The setup page does steps 1 and 2. By hand, or for a copy that is already set up:
 
@@ -142,23 +138,7 @@ If the machine stops, nothing changes until the token ends. Then everything that
 With the research agent on, it runs one session for each 10% the 5-hour window has in reserve, and none while the week is in deficit, so that it uses what they would not have. The model's answers
 say what is used, so this needs nothing more.
 
-### With Sign in with ChatGPT
-
-OpenAI's documented way for other apps. Their Convex keeps the sign-in and renews it, so no machine has to stay on, but they have to copy an address by hand.
-
-1. `npm run signin` prints an address, and waits. They open it and press Allow.
-2. If their browser is on the same machine, that is all. If not, it ends at a page that can't be reached, on `127.0.0.1:1455`, which is expected. They
-   copy the whole address from the browser's bar and give it to you, and you run `npm run signin -- '<the address>'`. This one they can put in the chat: it works
-   once, for a few minutes, and only with a secret that stays in their Convex.
-3. It says if the plan lacks a model Secretary uses.
-
-If it ever ends, Secretary says so in its reports; sign in again the same way.
-
-We have not seen this way say what is used of the plan. If it doesn't, research runs one session at a time, and pauses when the limit is hit.
-
-### Either way
-
-Whichever was set up last is used. `npx convex run shared/chatgpt:disconnect` ends both, and model calls go back to the API key, if there is one.
+To stop using the plan: `npx convex run shared/codex:disconnect`. Model calls go back to the API key, if there is one.
 
 If instead `INFERENCE_BASE_URL` is a proxy of theirs in front of a ChatGPT plan, set `INFERENCE_PLAN` to `chatgpt`, so that Secretary counts it as one.
 

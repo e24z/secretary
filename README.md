@@ -136,8 +136,8 @@ issue there. Keep it private unless you want people to see it working. If it is 
 on leaves out the employer. Issue titles, comments, and code to be evaluated are refused if they give its address, but nothing checks
 everything the research agent writes, so a name can still slip through.
 
-The model can be your ChatGPT plan (Plus or Pro), through a Codex login or Sign in with ChatGPT, or any endpoint that speaks OpenAI's Responses API, with a key.
-On a plan, research uses only quota you look set to leave unused. `AGENTS.md` has both. The names of the models that read, fill
+The model can be your ChatGPT plan (Plus or Pro), through a Codex login, or any endpoint that speaks OpenAI's Responses API, with a key.
+On a plan, research uses only quota you look set to leave unused. `AGENTS.md` says how. The names of the models that read, fill
 and research are in `workspace/config.json`.
 
 The research agent is off until you turn it on. It opens pull requests through a GitHub App of your own. It is never given your

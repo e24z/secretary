@@ -16,7 +16,7 @@ import { randomBytes } from "node:crypto";
 import { Sandbox } from "e2b";
 import { v } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./functions";
-import { inference } from "./chatgpt";
+import { inference } from "./codex";
 import { probe, type Window } from "./limit";
 import { api, internal } from "../_generated/api";
 import { REPO, researchConfig, researcherName, tarball } from "./repo";
