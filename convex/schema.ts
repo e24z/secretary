@@ -317,12 +317,15 @@ export default defineSchema({
 
   // ---- Setting up ----
 
-  // The page where the owner enters keys, while it is open (shared/setup.ts). One row.
+  // What a new copy still needs from its owner, while they are giving it (shared/setup.ts). One row.
   setup: defineTable({
-    link: v.string(), // the hash of what its address ends in
+    links: v.array(v.string()), // the hashes of what opens the page
     until: v.number(),
     wants: v.array(v.string()),
-    got: v.record(v.string(), v.string()), // only until src/keys.ts has put them where they belong
+    done: v.array(v.string()),
+    notes: v.record(v.string(), v.string()), // what the page says of one, such as ChatGPT's code
+    request: v.optional(v.string()), // the agent waiting for a yes
+    got: v.record(v.string(), v.string()), // only until src/setup.ts has put them where they belong
     state: v.string(), // for GitHub to give back
   }),
 

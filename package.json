@@ -9,7 +9,7 @@
     "image": "node --import tsx src/image.ts",
     "signin": "node --import tsx src/signin.ts",
     "plan": "node --import tsx src/plan.ts",
-    "keys": "node --import tsx src/keys.ts",
+    "setup": "node --import tsx src/setup.ts",
     "connect": "node --import tsx src/connect.ts"
   },
   "dependencies": {

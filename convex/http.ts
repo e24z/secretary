@@ -1,13 +1,13 @@
-// The web addresses: the owner's agent and its sign-in (apply/signin.ts), four small pages (letting an agent in,
-// entering keys (shared/setup.ts), uploading a document, and the review page with the live view), the addresses a research session
+// The web addresses: the owner's agent and its sign-in (apply/signin.ts), three small pages (setting up and
+// letting an agent in (apply/connect.ts), uploading a document, and the review page with the live view), the addresses a research session
 // uses (improve/researcher.ts), and where the Codex login and CodexBar's readings arrive (shared/quota.ts).
 import { httpRouter } from "convex/server";
-import { httpAction, type ActionCtx } from "./shared/functions";
+import { httpAction } from "./shared/functions";
 import { internal } from "./_generated/api";
 import { sha256 } from "./shared/lib";
 import { esc, page } from "./shared/page";
-import { done, fromGithub, save, show } from "./shared/setup";
-import { answer, asking, signIn } from "./apply/signin";
+import * as connect from "./apply/connect";
+import { signIn } from "./apply/signin";
 import { receive as plan } from "./shared/quota";
 import { handle as researcher } from "./improve/researcher";
 
@@ -15,27 +15,11 @@ const http = httpRouter();
 
 signIn.registerRoutes(http); // /mcp, /mcp/oauth/... and the two addresses under /.well-known that describe them
 
-/** The page that asks the owner whether to let an agent in. */
-const connect = async (ctx: ActionCtx, id: string, wrong = false) => {
-  const r = await asking(ctx, id);
-  return r ? page(`<form method=post action="/connect" style="max-width:30em;margin:3em auto;padding:0 1.5em">
-    <h2>Let ${esc(r.name)} use your Secretary?</h2>
-    <p>It will be able to read your profile, answers and documents, change them, and start fills. It can't submit an application.</p>
-    <p>Say yes only if you just asked it to connect. The name is what it calls itself; you will be sent to <b>${esc(r.to)}</b>.</p>
-    <input type=hidden name=request value="${esc(id)}"><input type=text name=username value=Secretary autocomplete=username hidden>
-    <p><label>The one-time code from the agent that set this up, or your Secretary key<br><input type=password name=key autocomplete=current-password autofocus style="width:100%;font:inherit;padding:.4em;box-sizing:border-box"></label>
-    ${wrong ? "<br><b style='color:#a00'>That isn't the key, or a code that still works.</b>" : ""}<br><small>For a code, ask that agent to run <code>npm run connect</code>. A code works once.</small></p>
-    <button name=say value=yes style="font:inherit">Allow</button> <button name=say value=no style="font:inherit">Don't allow</button></form>`, wrong ? 403 : 200, true)
-    : page("<p style='padding:2em'>This request has ended. Connect again from your agent.</p>", 404, true);
-};
-
-http.route({ path: "/connect", method: "GET", handler: httpAction((ctx, req) => connect(ctx, new URL(req.url).searchParams.get("request") ?? "")) });
-
-http.route({ path: "/connect", method: "POST", handler: httpAction(async (ctx, req) => {
-  const f = new URLSearchParams(await req.text()), id = f.get("request") ?? "";
-  const r = await answer(ctx, id, f.get("say") === "yes", f.get("key") ?? "");
-  return typeof r === "string" ? connect(ctx, id, r === "wrong key") : new Response(null, { status: 303, headers: { location: r.go, "cache-control": "no-store" } });
-}) });
+http.route({ path: "/connect", method: "GET", handler: httpAction(connect.get) });
+http.route({ path: "/connect", method: "POST", handler: httpAction(connect.post) });
+http.route({ path: "/connect/github", method: "GET", handler: httpAction(connect.fromGithub) });
+http.route({ path: "/connect/installed", method: "GET", handler: httpAction(connect.installed) });
+http.route({ path: "/connect/state", method: "GET", handler: httpAction(connect.state) });
 
 http.route({ path: "/upload", method: "GET", handler: httpAction(async (_, req) => {
   const t = new URL(req.url).searchParams.get("t") ?? "";
@@ -82,12 +66,6 @@ http.route({ path: "/review/ping", method: "POST", handler: httpAction(async (ct
 }) });
 
 http.route({ path: "/plan", method: "POST", handler: plan });
-
-const asked = (req: Request) => new URL(req.url).searchParams;
-http.route({ path: "/setup", method: "GET", handler: httpAction((ctx, req) => show(ctx, asked(req).get("t") ?? "")) });
-http.route({ path: "/setup", method: "POST", handler: httpAction(async (ctx, req) => save(ctx, asked(req).get("t") ?? "", new URLSearchParams(await req.text()))) });
-http.route({ path: "/setup/github", method: "GET", handler: httpAction((ctx, req) => fromGithub(ctx, asked(req))) });
-http.route({ path: "/setup/done", method: "GET", handler: httpAction(async () => done()) });
 
 for (const method of ["GET", "POST"] as const) http.route({ pathPrefix: "/research/", method, handler: researcher });
 

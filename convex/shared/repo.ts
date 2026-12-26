@@ -18,7 +18,7 @@ const API = () => process.env.GITHUB_API ?? "https://api.github.com";
 /** Whether this copy can reach GitHub at all. */
 export const onGitHub = () => Boolean(process.env.RESEARCHER_APP_KEY || process.env.GITHUB_TOKEN);
 
-/** Whether the owner wants the research agent: it needs the app, and RESEARCH=off keeps the app for Secretary's own use of GitHub (src/keys.ts). */
+/** Whether the owner wants the research agent: it needs the app, and RESEARCH=off keeps the app for Secretary's own use of GitHub (src/setup.ts). */
 export const researches = () => !!process.env.RESEARCHER_APP_KEY && process.env.RESEARCH !== "off";
 
 /** One call to GitHub's API, as the core unless given another authorization. */

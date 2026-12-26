@@ -124,12 +124,12 @@ To follow a failure instead: `convex/improve/incidents.ts`, `research.ts`, `eval
 ## Run your own
 
 Each copy works for one person, on their own accounts: your CV and answers stay in your Convex deployment. You need Node 22.19 or later,
-[Convex](https://convex.dev) and [E2B](https://e2b.dev) accounts, a model, and an agent
+a GitHub account, which also signs you in to [Convex](https://convex.dev) and [E2B](https://e2b.dev), a ChatGPT plan (or a key for another model), and an agent
 that can use MCP servers.
 
 **The easiest way is to let a coding agent do it.** Open Claude Code or Codex on your computer and say: "Clone
 github.com/e24z/secretary, read AGENTS.md and set up my own copy." The steps are in [`AGENTS.md`](AGENTS.md), and you can follow them yourself too. An agent with a machine of its own can do it too, and your
-part works from a phone. You will be asked to sign in, make a few accounts, and enter a key on a page of your own copy, never in the chat. E2B starts you with free credit; the model uses your ChatGPT plan, or charges for what you use.
+part works from a phone: you open Convex's sign-in, then one page of your own copy that holds the rest. E2B starts you with free credit; the model uses your ChatGPT plan, or charges for what you use.
 
 It starts with a repository of your own, because Secretary runs `workspace/` from your `main`, and each form that fails becomes an
 issue there. Keep it private unless you want people to see it working. If it is public, the issue for a form you are applying

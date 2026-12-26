@@ -46,7 +46,7 @@ export function fromAuth(auth: any) {
   if (!account || typeof claims.exp !== "number") throw new Error("Codex is not signed in with ChatGPT here: codex login --device-auth");
   return { access: access as string, account: account as string, until: claims.exp * 1000 };
 }
-function readAuth(env: NodeJS.ProcessEnv = process.env) {
+export function readAuth(env: NodeJS.ProcessEnv = process.env) {
   const at = join(env.CODEX_HOME ?? join(homedir(), ".codex"), "auth.json");
   let text: string;
   try { text = readFileSync(at, "utf8"); } catch { throw new Error(`There is no ${at}. Put cli_auth_credentials_store = "file" in config.toml beside it, then: codex login --device-auth`); }
@@ -74,7 +74,7 @@ async function present(env: NodeJS.ProcessEnv) {
   return now;
 }
 
-function setUp(login: boolean) {
+export function setUp(login: boolean) {
   const convex = (args: string[], input?: string) => execFileSync("npx", ["convex", ...args], { encoding: "utf8", input, stdio: ["pipe", "pipe", "inherit"] });
   if (login) readAuth(); // or say what is missing
   const key = randomBytes(32).toString("hex"), url = JSON.parse(convex(["run", "shared/quota:address"]));
@@ -97,7 +97,7 @@ function reading(env: NodeJS.ProcessEnv) {
   return r;
 }
 
-async function send(from: "send" | "hook") {
+export async function send(from: "send" | "hook") {
   const { url, key, login: wanted, env: kept }: Settings = JSON.parse(readFileSync(file, "utf8")), env = { ...process.env, ...kept };
   const failed: string[] = [], attempt = async <T>(f: () => T | Promise<T>) => { try { return await f(); } catch (e) { failed.push((e as Error).message); return null; } };
   const login = wanted ? await attempt(() => present(env)) : null; // first, as CodexBar reads the same login

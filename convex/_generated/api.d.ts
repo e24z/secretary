@@ -10,6 +10,7 @@
 
 import type * as apply_applicant from "../apply/applicant.js";
 import type * as apply_application from "../apply/application.js";
+import type * as apply_connect from "../apply/connect.js";
 import type * as apply_documents from "../apply/documents.js";
 import type * as apply_events from "../apply/events.js";
 import type * as apply_machines from "../apply/machines.js";
@@ -58,6 +59,7 @@ import type {
 declare const fullApi: ApiFromModules<{
   "apply/applicant": typeof apply_applicant;
   "apply/application": typeof apply_application;
+  "apply/connect": typeof apply_connect;
   "apply/documents": typeof apply_documents;
   "apply/events": typeof apply_events;
   "apply/machines": typeof apply_machines;

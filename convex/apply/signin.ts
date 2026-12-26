@@ -1,6 +1,6 @@
 // How the owner's agent gets in. It is given /mcp and nothing secret; Convex's MCP component runs the sign-in (OAuth 2.1)
 // that ChatGPT, Claude and Codex know how to do, and keeps only hashes of what it hands out. The one step that is ours is
-// saying yes: a page (/connect, in http.ts) where the owner proves the copy is theirs, with MCP_KEY or
+// saying yes: a page (/connect, in connect.ts) where the owner proves the copy is theirs, with MCP_KEY or
 // with a one-time code (`npm run connect`), which can go through a chat: it lets in one agent, within 15 minutes, and is then worth nothing.
 // A program that can send a header may instead use MCP_KEY itself as its bearer token.
 // The component's own tool server is not used: it has no events (events.ts). `serve` in mcp.ts answers instead.
@@ -60,14 +60,14 @@ export const spend = internalMutation({
   },
 });
 
-/** The owner's answer. Returns where to send their browser: back to the agent. "wrong key" changes nothing, so they can try again. */
-export async function answer(ctx: ActionCtx, requestId: string, yes: boolean, key: string): Promise<{ go: string } | "wrong key" | "expired"> {
+/** Whether this is a one-time code. It is spent by asking. */
+export const codeIsGood = async (ctx: ActionCtx, typed: string): Promise<boolean> => ctx.runMutation(internal.apply.signin.spend, { hash: await sha256(tidied(typed)) });
+
+/** The owner's answer, with MCP_KEY, or `true` if they have shown in another way that the copy is theirs (connect.ts). Returns where to send their browser: back to the agent. "wrong key" changes nothing, so they can try again. */
+export async function answer(ctx: ActionCtx, requestId: string, yes: boolean, key: string | true): Promise<{ go: string } | "wrong key" | "expired"> {
   const userId = await holder();
   if (!userId) return "expired";
-  if (yes && `key_${await sha256(key.trim())}` !== userId) {
-    if (!await asking(ctx, requestId)) return "expired"; // so that no code is spent on it
-    if (!await ctx.runMutation(internal.apply.signin.spend, { hash: await sha256(tidied(key)) })) return "wrong key";
-  }
+  if (yes && key !== true && `key_${await sha256(key.trim())}` !== userId) return "wrong key";
   const code = randomToken();
   const r = await ctx.runMutation(components.mcp.oauth.decideAuthRequest, { requestId, userId, approved: yes, codeTtlMs: 60_000, ...(yes ? { codeHash: await sha256(code) } : {}) });
   if (r?.kind !== "redirect") return "expired";
