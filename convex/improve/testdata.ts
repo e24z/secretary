@@ -10,6 +10,7 @@ import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { internalAction, type ActionCtx } from "../shared/functions";
+import { inference } from "../shared/chatgpt";
 import { packetErrors, unprepared } from "../shared/packet";
 import { schemaKey, type Packet, type Question } from "../shared/types";
 import { evaluationStage } from "../schema";
@@ -31,29 +32,41 @@ async function pdf(text: string): Promise<Buffer> {
   return Buffer.from(await doc.save());
 }
 
-const ai = () => new OpenAI({ baseURL: process.env.INFERENCE_BASE_URL, apiKey: process.env.INFERENCE_API_KEY });
 const MODEL = () => process.env.TESTDATA_MODEL ?? "gpt-6.2-sol";
 
-/** One model call, its cost recorded as Secretary's own (shared/costs.ts). */
-async function ask(ctx: ActionCtx, body: Omit<OpenAI.ChatCompletionCreateParamsNonStreaming, "model">) {
-  const res = await ai().chat.completions.create({ model: MODEL(), ...body }), u = res.usage;
-  if (u) await ctx.runMutation(internal.shared.costs.own, { model: MODEL(), input: u.prompt_tokens, cached: u.prompt_tokens_details?.cached_tokens ?? 0, output: u.completion_tokens });
-  return res.choices[0].message.content;
+type Message = { role: "developer" | "user" | "assistant"; content: string };
+
+/** One model call, its cost recorded as Secretary's own (shared/costs.ts). Streamed and not stored, as a ChatGPT plan requires. */
+async function ask(ctx: ActionCtx, input: Message[], json = false) {
+  const { base, key } = await inference(ctx);
+  const events = await new OpenAI({ baseURL: base, apiKey: key }).responses.create({ model: MODEL(), input, store: false, stream: true,
+    ...(json ? { text: { format: { type: "json_object" as const } } } : {}) });
+  let text = "";
+  for await (const e of events) {
+    if (e.type === "response.output_text.delta") text += e.delta;
+    if (e.type === "error") throw new Error(`the model failed: ${e.code ?? e.message}`);
+    if (e.type === "response.failed" || e.type === "response.incomplete") throw new Error(`the model failed: ${e.response.error?.code ?? e.response.incomplete_details?.reason}`);
+    if (e.type !== "response.completed") continue;
+    const u = e.response.usage;
+    if (u) await ctx.runMutation(internal.shared.costs.own, { model: MODEL(), input: u.input_tokens, cached: u.input_tokens_details?.cached_tokens ?? 0, output: u.output_tokens });
+    return text;
+  }
+  throw new Error("the model stopped before it had answered");
 }
 
 /** An invented applicant, as a short description: the same person answers every schema of a form. */
 async function makePerson(ctx: ActionCtx): Promise<string> {
-  return await ask(ctx, { messages: [{ role: "user", content:
-    "Invent a job applicant for testing job application forms. Write their profile in under 150 words: a made-up name, an email at example.com, a phone number from a range reserved for fiction (UK 07700 900000-900999, US 555-0100-0199), a city, work history, education, skills, work authorisation, salary expectations." }] }) ?? "";
+  return await ask(ctx, [{ role: "user", content:
+    "Invent a job applicant for testing job application forms. Write their profile in under 150 words: a made-up name, an email at example.com, a phone number from a range reserved for fiction (UK 07700 900000-900999, US 555-0100-0199), a city, work history, education, skills, work authorisation, salary expectations." }]);
 }
 
 /** A valid packet for these questions, answered as the person, and the documents' bytes by question key. */
 async function makeTestData(ctx: ActionCtx, questions: Question[], person: string): Promise<{ packet: Packet; files: Record<string, Buffer> }> {
   const schema = questions.map(({ locator, reader, frame, ...q }) => q);
-  const messages: OpenAI.ChatCompletionMessageParam[] = [{ role: "system", content: `${PROMPT}\n\nAnswer as this person:\n${person}` },
+  const messages: Message[] = [{ role: "developer", content: `${PROMPT}\n\nAnswer as this person:\n${person}` },
     { role: "user", content: JSON.stringify(schema) }];
   for (let attempt = 0; attempt < 4; attempt++) {
-    const text = await ask(ctx, { messages, response_format: { type: "json_object" } }) ?? "{}";
+    const text = await ask(ctx, messages, true);
     messages.push({ role: "assistant", content: text });
     let errors: string[];
     try {

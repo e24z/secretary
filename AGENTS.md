@@ -44,8 +44,8 @@ them the command to run in their own terminal: `npx convex env set NAME`, with n
 shows what is already set, so you can pick up where an earlier attempt stopped.
 
 Before starting, tell them what they need: Node 22.19 or later, the GitHub CLI signed in, and accounts with
-[Convex](https://convex.dev), [E2B](https://e2b.dev) and a model provider. E2B's free plan comes with $100 of credit, once, and stops when
-it is used up unless they add a card. The model costs money as it is used: suggest they set a budget there.
+[Convex](https://convex.dev) and [E2B](https://e2b.dev), and either ChatGPT Plus or Pro or an account with a model provider. E2B's free plan comes with $100 of credit, once, and stops when
+it is used up unless they add a card. An API key costs money as it is used: suggest they set a budget there.
 
 1. **Their own repository, private unless they want it seen.** Secretary runs `workspace/` from its `main`, and writes an issue there
    for each form it can't handle. Not a fork: a fork of a public repository can't be private.
@@ -66,9 +66,12 @@ it is used up unless they add a card. The model costs money as it is used: sugge
    [fine-grained token](https://github.com/settings/personal-access-tokens/new) for that repository alone, with Contents: read,
    Issues: read and write, Pull requests: read and write, and set it as `GITHUB_TOKEN`. If they set up the research agent below, Secretary
    uses its app for everything on GitHub, and they can remove this token.
-5. **The model.** Any endpoint with OpenAI's Responses and Chat Completions APIs. Set `INFERENCE_BASE_URL` (OpenAI's is
-   `https://api.openai.com/v1`); they set `INFERENCE_API_KEY`. The endpoint must have the models named in
-   `workspace/config.json`. To use others, change them there and push to `main`, and set `TESTDATA_MODEL` too.
+5. **The model.** Ask which they want to pay with. They can change later.
+   - **Their ChatGPT plan** (Plus or Pro): follow "Using a ChatGPT plan" below, and set no key.
+   - **An API key**, paid by use. Any endpoint with OpenAI's Responses API. Set `INFERENCE_BASE_URL` (OpenAI's is
+   `https://api.openai.com/v1`); they set `INFERENCE_API_KEY`.
+
+   Either way, it must have the models named in `workspace/config.json`. To use others, change them there and push to `main`, and set `TESTDATA_MODEL` too.
 6. **E2B.** They make an API key in [its console](https://console.e2b.dev) and set it as `E2B_API_KEY`.
 7. **The image**, last, because nothing starts until it is set. Commit any changes first. This takes several minutes, and prints the name to set.
    ```bash
@@ -82,9 +85,51 @@ it is used up unless they add a card. The model costs money as it is used: sugge
    ask it to track one real job on Greenhouse or Ashby. The form should be read within a few minutes. If not, look at
    `npx convex logs` and `npx convex run shared/costs:report`.
 
+## Using a ChatGPT plan
+
+Two separate things, for a person whose model calls should use their ChatGPT plan. The first is enough by itself. The commands work on their
+computer or on a machine of your own, such as a VM; install under your home folder, as `/tmp` can be small or emptied. Convex must be a cloud
+deployment, or one with a public address: the sandboxes on E2B can't reach a deployment that runs only on that machine.
+
+### Sign in with ChatGPT: the model
+
+First tell them what it means, and get a yes: Secretary's model calls come out of the same quota as their own ChatGPT and Codex use, also in the
+background, for their applications and for research if that is on. It never turns to an API key by itself when the plan runs out.
+
+1. `npm run signin` prints an address, and waits. They open it and press Allow.
+2. If their browser is on the same machine, that is all. If not, it ends at a page that can't be reached, on `127.0.0.1:1455`, which is expected. They
+   copy the whole address from the browser's bar and give it to you, and you run `npm run signin -- '<the address>'`. This one they can put in the chat: it works
+   once, for a few minutes, and only with a secret that stays in their Convex.
+3. It says if the plan lacks a model Secretary uses.
+
+The sign-in is kept in their Convex and renews itself. If it ever ends, Secretary says so in its reports; sign in again the same way.
+`npx convex run shared/chatgpt:disconnect` ends it, and model calls go back to the API key, if there is one.
+
+If instead `INFERENCE_BASE_URL` is a proxy of theirs in front of a ChatGPT plan, set `INFERENCE_PLAN` to `chatgpt`, so that Secretary counts it as one.
+
+### CodexBar: how much quota is left
+
+Only worth it with the research agent on. ChatGPT doesn't tell Secretary what is left of the plan. Without that, research runs one session at a time, and pauses
+when the limit is hit. With [CodexBar](https://github.com/steipete/CodexBar) sending what is used, it runs one for each 10% the 5-hour window has in
+reserve, and none while the week is in deficit, so that it uses what they would not have.
+
+1. **Codex, signed in to the same ChatGPT account**, on the machine CodexBar will be on. Where there is no browser: they turn on device code login in ChatGPT's security settings,
+   you run `codex login --device-auth`, and they open the link and enter the code. CodexBar reads `~/.codex/auth.json`; if there is none after signing in, put
+   `cli_auth_credentials_store = "file"` in `~/.codex/config.toml` and sign in again.
+2. **CodexBar.** On Linux, its [command line](https://github.com/steipete/CodexBar/blob/main/docs/cli.md#install). On a Mac, the app, or the command line too.
+   `codexbar usage --provider codex --source oauth` should show the 5-hour and weekly use, or the weekly alone on some plans.
+3. `npm run quota` makes a key that can only send readings, keeps it in `~/.config/secretary/quota.json`, and prints a command and a hook. Use one:
+   - **The command**, every 10 minutes, from a timer of the machine's: a systemd timer or cron on Linux, launchd on a Mac. Not a scheduled task of your own, which would run a model
+     each time. If your machine can be replaced or put to sleep, check now and then that the timer is still there.
+   - **The hook**, for the Mac app.
+4. **Check it.** Run the command once by hand, or refresh CodexBar, and see that `get_spending` shows `chatgptPlan` with a recent `readAt`. Don't use `codexbar hooks test` for this: it
+   sends made-up numbers.
+
+While that machine is off or asleep, readings grow old, and research goes back to one session at a time.
+
 ## The research agent
 
-Leave it off unless they ask for it. It can spend up to `RESEARCH_DAY_USD` ($10 by default) in any 24 hours, and it starts by itself
+Leave it off unless they ask for it. It can spend up to `RESEARCH_DAY_USD` ($10 by default) in any 24 hours, of which a ChatGPT plan's model calls are no part, and it starts by itself
 once the three settings below are there. It acts on GitHub as an app of their own, never anyone else's,
 and its issues, comments, pull requests and merges carry the app's name.
 
@@ -131,6 +176,7 @@ Set with `npx convex env set`.
 | `GITHUB_READ_TOKEN` | Lets their agent read their own projects on GitHub, for CVs: a fine-grained token with Contents and Metadata, read only |
 | `PUBLIC_URL` | A domain of their own that passes `/review`, `/review/ping` and `/upload` on to the deployment |
 | `TESTDATA_MODEL` | The model that invents test applicants |
+| `INFERENCE_PLAN` | `chatgpt` if `INFERENCE_BASE_URL` leads to a ChatGPT plan: see "Using a ChatGPT plan" |
 | `RUN_CONCURRENCY` | Surveys and fills at once (8; E2B's free plan allows 10 sandboxes, research sessions and open reviews included) |
 | `SESSION_USD`, `SESSION_MIN` | The most one session may spend ($5) and last (50 minutes; a sandbox lasts 60) |
 | `RESEARCH_DAY_USD` | The most research, test fills included, may spend in any 24 hours, in dollars (10). Their agent can say how much is left: `get_spending` |

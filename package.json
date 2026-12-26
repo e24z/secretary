@@ -6,7 +6,9 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "image": "node --import tsx src/image.ts"
+    "image": "node --import tsx src/image.ts",
+    "signin": "node --import tsx src/signin.ts",
+    "quota": "node --import tsx src/quota.ts"
   },
   "dependencies": {
     "@convex-dev/mcp": "^0.1.0",

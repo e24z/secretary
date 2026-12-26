@@ -20,6 +20,7 @@ import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { chromium, type Page } from "playwright-core";
 import { api } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
+import { limitWords, probe } from "../convex/shared/limit";
 import { observationProblems, type Packet, type Question } from "../convex/shared/types";
 import { RequestLog } from "./requests";
 import { check, runReaders, type Read } from "./checker";
@@ -87,15 +88,8 @@ const modelOf = (kind: Spec["kind"]) => readFile("/app/workspace/config.json", "
 /** Why the model's account will not pay for a call, or null if it will (or if that cannot be told). The runner asks the model
  * itself, so a version cannot excuse its own failure. Such a run says nothing about the version: it is the core's failure. */
 export async function modelUnpaid(base: string, model: string): Promise<string | null> {
-  try {
-    const r = await fetch(`${base}/responses`, { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model, input: "hi", max_output_tokens: 16 }), signal: AbortSignal.timeout(20_000) });
-    if (r.status !== 429) return null;
-    const { error } = (await r.json()) as { error?: { type?: string; code?: string } };
-    const why = `${error?.type} ${error?.code}`;
-    if (/usage_limit|model_cooldown/u.test(why)) return "the model's account has reached its usage limit"; // a ChatGPT plan's, behind the endpoint
-    return /spend_limit|insufficient_quota/u.test(why) ? "the model's account has reached its spending limit" : null;
-  } catch { return null; }
+  const limit = await probe(base, model);
+  return limit && limitWords(limit);
 }
 
 async function main() {

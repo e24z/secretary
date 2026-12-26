@@ -10,21 +10,23 @@ import { advance } from "../improve/evaluations";
 import { testFilled, tryFilling } from "../improve/testfill";
 import { application } from "../apply/application";
 import { ofRun, researchLeft } from "./costs";
+import { testsNow } from "./quota";
 import { publish } from "../apply/events";
 import type { Packet } from "./types";
 
 const byStatus = (ctx: QueryCtx, status: Doc<"runs">["status"]) => ctx.db.query("runs").withIndex("by_status", (q) => q.eq("status", status));
 
 /** Claim queued runs, oldest first, while fewer than RUN_CONCURRENCY are running, and start each one's box. Trials, evaluations
- * and test fills wait while the day's research limit is spent; whatever an applicant may be waiting for does not. */
+ * and test fills wait while the day's research limit is spent, or the model's account has none to spare (quota.ts); whatever an applicant may be waiting for does not. */
 export const launch = internalMutation({
   args: {},
   handler: async (ctx) => {
     if (!process.env.SECRETARY_IMAGE) return;
     const room = Number(process.env.RUN_CONCURRENCY ?? 8) - (await byStatus(ctx, "running").collect()).length;
     const queued = await byStatus(ctx, "queued").collect(), testing = (r: Doc<"runs">) => !!r.trial || !!r.evaluationId || isTestFill(r);
-    const spent = queued.some(testing) && await researchLeft(ctx) <= 0;
-    for (const r of queued.filter((r) => !spent || !testing(r)).slice(0, Math.max(0, room))) {
+    const tests = !queued.some(testing) ? "all" : await researchLeft(ctx) <= 0 ? "none" : await testsNow(ctx);
+    const may = (r: Doc<"runs">) => !testing(r) || tests === "all" || (tests === "trials" && !!r.trial);
+    for (const r of queued.filter(may).slice(0, Math.max(0, room))) {
       await ctx.db.patch("runs", r._id, { status: "running", claimedAt: Date.now() });
       await ctx.scheduler.runAfter(0, internal.shared.boxes.run, { id: r._id, secret: r.secret, version: r.version, applicant: !!r.applicationId });
     }

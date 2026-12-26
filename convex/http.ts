@@ -1,10 +1,12 @@
 // The web addresses: the owner's agent and its sign-in (apply/signin.ts), three small pages (letting an agent in,
-// uploading a document, and the review page with the live view), and the addresses a research session uses (improve/researcher.ts).
+// uploading a document, and the review page with the live view), the addresses a research session uses (improve/researcher.ts),
+// and where CodexBar's readings arrive (shared/quota.ts).
 import { httpRouter } from "convex/server";
 import { httpAction, type ActionCtx } from "./shared/functions";
 import { internal } from "./_generated/api";
 import { sha256 } from "./shared/lib";
 import { answer, asking, signIn } from "./apply/signin";
+import { receive as quota } from "./shared/quota";
 import { handle as researcher } from "./improve/researcher";
 
 const http = httpRouter();
@@ -82,6 +84,8 @@ http.route({ path: "/review/ping", method: "POST", handler: httpAction(async (ct
   await ctx.runMutation(internal.shared.runs.ping, { t: new URL(req.url).searchParams.get("t") ?? "" });
   return new Response(null, { status: 204 });
 }) });
+
+http.route({ path: "/quota", method: "POST", handler: quota });
 
 for (const method of ["GET", "POST"] as const) http.route({ pathPrefix: "/research/", method, handler: researcher });
 

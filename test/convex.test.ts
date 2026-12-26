@@ -13,6 +13,16 @@ import { start as startSession } from "../convex/improve/research";
 import { examForms } from "../convex/improve/evaluations";
 import { nameOf } from "../convex/shared/lib";
 
+/** E2B, as far as boxes.ts goes: the boxes it was asked for, and changes to what they may reach. */
+const e2b = vi.hoisted(() => ({ made: [] as any[], changed: [] as any[] }));
+vi.mock("e2b", () => ({ Sandbox: {
+  create: async (_image: string, o: any) => { e2b.made.push(o); return { files: { write: async () => {} }, commands: { run: async () => ({ disconnect: async () => {} }) }, getHost: () => "live.test", kill: async () => {} }; },
+  list: ({ query }: any) => { let more = true; return { get hasNext() { return more; }, nextItems: async () => { more = false;
+    return e2b.made.flatMap((o, i) => o.metadata.model === query.metadata.model ? [{ sandboxId: String(i), metadata: o.metadata }] : []); } }; },
+  getInfo: async (id: string) => ({ network: { allowOut: e2b.made[Number(id)].network.allowOut, denyOut: ["0.0.0.0/0"], allowPublicTraffic: true } }),
+  updateNetwork: async (id: string, network: object) => { e2b.changed.push({ id, network }); },
+} }));
+
 const modules = import.meta.glob("../convex/**/*.*s");
 const result = (pass: 0 | 1, matched: number) => ({ pass, matched, outsideEdits: 0, brokenReaders: 0, unpreparedRequired: 0, unobservedControls: 0, statuses: {} });
 type T = ReturnType<typeof convexTest>;
@@ -639,6 +649,34 @@ describe("research sessions", () => {
     expect(await t.run((ctx) => ctx.db.get(s.id))).toMatchObject({ status: "ended", outcome: "spending limit ($5.00) reached", costUsd: 5.01 });
   });
 
+  it("pause when the model's account is at a limit, without costing their incident a rest, and look again by themselves", async () => {
+    vi.useFakeTimers(); // so that what is scheduled never runs
+    try {
+      const { t, busy } = await incidents();
+      vi.stubEnv("SECRETARY_IMAGE", "secretary:test"); vi.stubEnv("RESEARCHER_APP_KEY", "key");
+      const tidy = async () => { await t.mutation(internal.improve.research.tidy, {}); return t.run(async (ctx) => (await ctx.db.query("research").collect()).filter((s) => s.status === "running")); };
+      const over = () => t.run(async (ctx) => { await ctx.db.patch((await ctx.db.query("pause").first())!._id, { until: Date.now() - 1 }); });
+      const s = await startOn(t, busy.id);
+      await t.mutation(api.improve.research.atLimit, { ...s, limit: { kind: "usage", resetsAt: Date.now() + 3_600_000 } }); // its box saw it
+      expect(await t.run((ctx) => ctx.db.get(busy.id))).toMatchObject({ sessions: 0 });
+      expect((await t.query(internal.improve.research.board, {}))[0]).toMatchObject({ id: busy.id, free: true });
+      expect(await tidy()).toEqual([]);
+      expect((await t.query(internal.improve.research.repairs, {})).agents.startByThemselves).toMatch(/^not now: the model's account has reached its usage limit/);
+      await over();
+      const looks = await tidy();
+      expect(looks).toHaveLength(1); // one goes first
+      await t.mutation(internal.improve.research.notStarted, { id: looks[0]._id, limit: { kind: "usage" } }); // still
+      expect(await t.run((ctx) => ctx.db.get(looks[0]._id))).toBeNull();
+      expect(await tidy()).toEqual([]);
+      const wait = await t.run(async (ctx) => (await ctx.db.query("pause").first())!);
+      expect([wait.tries, Math.round((wait.until - Date.now()) / 60_000)]).toEqual([2, 30]); // no end was given: longer each time
+      await over();
+      expect(await tidy()).toHaveLength(1);
+      await t.mutation(internal.shared.quota.works, {});
+      expect(await tidy()).toHaveLength(2);
+    } finally { vi.useRealTimers(); vi.unstubAllEnvs(); }
+  });
+
   it("stay within the day's limit, with their runs, while applicants' own runs go on", async () => {
     const { t, busy } = await incidents();
     const cost = (usd: number, trigger: "research" | "asked") => t.run((ctx) => ctx.db.insert("costs", { trigger, what: "model", usd }));
@@ -1050,6 +1088,139 @@ describe("the queue", () => {
       await t.mutation(internal.shared.runs.expire, {});
       expect(await status()).toEqual(["done", "queued", "running"]);
     } finally { vi.useRealTimers(); vi.unstubAllEnvs(); }
+  });
+});
+
+describe("a ChatGPT plan", () => {
+  const secret = (o: object) => `x.${btoa(JSON.stringify(o)).replace(/=+$/, "")}.x`; // as a JWT, unsigned
+  const REDIRECT = "http://127.0.0.1:1455/auth/callback";
+  /** OpenAI, as far as signing in goes. */
+  function openai(refresh: () => Response = () => Response.json({ access_token: "access-2", refresh_token: "refresh-2", expires_in: 3600, scope: "" })) {
+    const calls: Record<string, string>[] = [];
+    let nonce = "";
+    vi.stubGlobal("fetch", async (url: string, o: any = {}) => {
+      if (String(url).endsWith("/v1/models")) return Response.json({ models: [{ slug: "gpt-a" }] });
+      const p = Object.fromEntries(o.body as URLSearchParams) as Record<string, string>;
+      calls.push(p);
+      if (p.grant_type === "refresh_token") return refresh();
+      return Response.json({ access_token: "access-1", refresh_token: "refresh-1", expires_in: 3600, scope: "openid chatgpt.tokens.use.direct", id_token: secret({ nonce, aud: "oaiapp_1" }) });
+    });
+    return { calls, says: (n: string) => { nonce = n; } };
+  }
+  async function signIn(t: T, o: ReturnType<typeof openai>) {
+    const url = new URL((await t.action(internal.shared.chatgpt.begin, {})).url), q = url.searchParams;
+    o.says(q.get("nonce")!);
+    return { q, done: await t.action(internal.shared.chatgpt.finish, { callback: `${REDIRECT}?code=c&state=${q.get("state")}&client_id=oaiapp_1`, models: ["gpt-a", "gpt-b"] }) };
+  }
+  const saved = (t: T) => t.run(async (ctx) => (await ctx.db.query("chatgpt").first())!);
+  beforeEach(() => { vi.useFakeTimers(); }); // so that what is scheduled never runs
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+
+  it("is signed in to without a token leaving, and only by the sign-in that was asked for", async () => {
+    const { t } = await setup(), o = openai();
+    const { q, done } = await signIn(t, o);
+    expect(Object.fromEntries(q)).toMatchObject({ client_id: "dynamic_agent_client", redirect_uri: REDIRECT, resource: "https://api.openai.com/v1", code_challenge_method: "S256" });
+    expect(done).toEqual({ signedIn: true, notOnThisPlan: ["gpt-b"] });
+    expect(o.calls[0]).toMatchObject({ grant_type: "authorization_code", client_id: "oaiapp_1", code: "c", resource: "https://api.openai.com/v1" });
+    const row = await saved(t);
+    expect(row).toMatchObject({ clientId: "oaiapp_1", access: "access-1", refresh: "refresh-1" });
+    expect(row.pending).toBeUndefined();
+    const callback = `${REDIRECT}?code=c&state=other&client_id=oaiapp_1`;
+    await expect(t.action(internal.shared.chatgpt.finish, { callback })).rejects.toThrow(/No sign-in is under way/); // used once
+    const again = new URL((await t.action(internal.shared.chatgpt.begin, {})).url).searchParams;
+    expect(again.get("ext_agent_host_id")).toBe(q.get("ext_agent_host_id"));
+    await expect(t.action(internal.shared.chatgpt.finish, { callback })).rejects.toThrow(/another sign-in/);
+    await expect(t.action(internal.shared.chatgpt.finish, { callback: `${REDIRECT}?code=c&state=${again.get("state")}&client_id=oaiapp_1` })).rejects.toThrow(/answered another sign-in/); // the nonce is the first one's
+  });
+
+  it("is renewed once at a time, keeps what still works when OpenAI is away, and ends when OpenAI refuses", async () => {
+    const { t } = await setup();
+    let answer = () => new Response("busy", { status: 503 });
+    const o = openai(() => answer());
+    await signIn(t, o);
+    const left = (min: number) => t.run(async (ctx) => { await ctx.db.patch((await ctx.db.query("chatgpt").first())!._id, { until: Date.now() + min * 60_000 }); });
+    const take = () => t.mutation(internal.shared.chatgpt.take, { margin: 10 * 60_000 });
+    expect(await take()).toEqual({ access: "access-1" });
+    await left(5);
+    expect(await take()).toMatchObject({ access: "access-1", renew: { refresh_token: "refresh-1" } });
+    expect(await take()).toEqual({ access: "access-1" }); // another is at it
+    await t.mutation(internal.shared.chatgpt.notRenewed, {});
+    await t.action(internal.shared.chatgpt.renew, {}); // away
+    expect(await saved(t)).toMatchObject({ access: "access-1", refresh: "refresh-1" });
+    answer = () => Response.json({ access_token: "access-2", refresh_token: "refresh-2", expires_in: 3600 });
+    await t.action(internal.shared.chatgpt.renew, {});
+    expect(await saved(t)).toMatchObject({ access: "access-2", refresh: "refresh-2", clientId: "oaiapp_1" });
+    await left(5);
+    answer = () => Response.json({ error: "invalid_grant" }, { status: 400 });
+    await expect(t.action(internal.shared.chatgpt.renew, {})).rejects.toThrow(/invalid_grant/);
+    expect(await take()).toMatchObject({ ended: expect.stringMatching(/invalid_grant/) });
+    expect(await t.run(async (ctx) => (await ctx.db.query("reports").collect()).map((r) => r.text))).toEqual([expect.stringMatching(/npm run signin/)]);
+  });
+
+  it("is what a box's model calls use, in boxes already running too, and a session starts none while it is at its limit", async () => {
+    const { t } = await setup(), key = (n: number) => ({ "api.openai.com": [{ transform: { headers: { Authorization: `Bearer access-${n}` } } }] });
+    let limited = true;
+    await signIn(t, openai());
+    vi.stubEnv("GITHUB_TOKEN", "x"); vi.stubEnv("SECRETARY_IMAGE", "secretary:test"); vi.stubEnv("CONVEX_CLOUD_URL", "https://cloud.test");
+    vi.stubEnv("INFERENCE_BASE_URL", "https://paid.example/v1"); vi.stubEnv("INFERENCE_API_KEY", "sk-paid");
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, o: any = {}) => {
+      if (String(url).includes("/contents/")) return Response.json({ content: btoa(JSON.stringify({ research: { model: "gpt-a", reasoning: "high" } })) });
+      if (String(url).endsWith("/responses")) { asked.push(`${url} ${o.headers.authorization}`); return limited ? Response.json({ error: { code: "subscription_sharing_usage_limit_exceeded" } }, { status: 429 }) : new Response('data: {"type":"response.completed"}\n\n'); }
+      return String(url).includes("/tarball/") ? new Response("tar") : Response.json({ slug: "bot" });
+    });
+    const session = async () => {
+      const id = await anySession(t);
+      await t.run((ctx) => ctx.db.patch(id, { secret: "s" }));
+      await t.action(internal.shared.boxes.session, { id, secret: "s", version: "v1" });
+      return t.run((ctx) => ctx.db.get(id));
+    };
+    e2b.made.length = e2b.changed.length = 0;
+    expect(await session()).toBeNull();
+    expect(e2b.made).toEqual([]);
+    expect(asked).toEqual(["https://api.openai.com/v1/responses Bearer access-1"]);
+    limited = false;
+    await t.action(internal.shared.boxes.run, { id: await t.mutation(internal.improve.lab.trial, { version: "v2", kind: "survey", formId: await form(t, "https://jobs.example.com/acme/1") }), secret: "s", version: "v2", applicant: false });
+    expect(e2b.made).toMatchObject([{ metadata: { model: "chatgpt" }, network: { rules: key(1) } }]);
+    await t.mutation(internal.shared.chatgpt.save, { access: "access-2", refresh: "refresh-2", until: Date.now() + 3_600_000 });
+    await t.action(internal.shared.boxes.renewed, {});
+    expect(e2b.changed).toEqual([{ id: "0", network: { allowOut: ["*"], denyOut: ["0.0.0.0/0"], rules: key(2) } }]);
+  });
+
+  it("takes readings with their own key alone, and never goes back to an older one", async () => {
+    const { t } = await setup(), at = Date.now(), windows = [{ used: 40, minutes: 300, resetsAt: at + 9_000_000 }];
+    const post = (body: object, key = "k") => t.fetch("/quota", { method: "POST", body: JSON.stringify(body), headers: { authorization: `Bearer ${key}` } }).then((r) => r.status);
+    expect(await post({ at, windows }, "undefined")).toBe(401); // no key is set
+    vi.stubEnv("QUOTA_KEY", "k");
+    expect(await post({ at, windows }, "other")).toBe(401);
+    expect(await post({ at, windows: [{ ...windows[0], used: 140 }] })).toBe(400);
+    expect(await post({ at, windows })).toBe(200);
+    expect(await post({ at: at - 1000, windows: [{ ...windows[0], used: 1 }] })).toBe(200);
+    expect(await t.run((ctx) => ctx.db.query("quota").collect())).toMatchObject([{ at, windows }]);
+  });
+
+  it("counts no dollars for its model calls, only for boxes", async () => {
+    const { t } = await setup();
+    const own = () => t.mutation(internal.shared.costs.own, { model: "gpt-6.2-sol", input: 1_000_000, cached: 0, output: 0 });
+    const left = async () => (await t.query(internal.shared.costs.spending, {})).research.leftUsd;
+    await own();
+    const before = await left();
+    expect(before).toBeLessThan(10);
+    vi.stubEnv("INFERENCE_PLAN", "chatgpt"); // an endpoint in front of a plan
+    await own();
+    expect(await left()).toBe(before);
+    const said = await t.query(internal.shared.costs.spending, {});
+    expect(said).toMatchObject({ chatgptPlan: expect.stringMatching(/no reading/), research: { agentsAllowedNow: 1 } });
+  });
+
+  it("holds test fills and evaluations while it is in deficit, not a researcher's trial or the applicant's own", async () => {
+    const { t } = await setup(), formId = await form(t, "https://jobs.example.com/acme/1");
+    vi.stubEnv("INFERENCE_PLAN", "chatgpt"); vi.stubEnv("SECRETARY_IMAGE", "secretary:test");
+    await t.mutation(internal.shared.quota.save, { at: Date.now(), windows: [{ used: 90, minutes: 300, resetsAt: Date.now() + 9_000_000 }] });
+    const run = { status: "queued" as const, version: "v1", secret: "s", holdout: false, formId, files: [] };
+    const ids = await t.run((ctx) => Promise.all([ctx.db.insert("runs", { ...run, kind: "survey", why: "asked" }), ctx.db.insert("runs", { ...run, kind: "survey", trial: true }), ctx.db.insert("runs", { ...run, kind: "fill" })]));
+    await t.mutation(internal.shared.runs.launch, {});
+    expect(await t.run((ctx) => Promise.all(ids.map(async (id) => (await ctx.db.get(id))!.status)))).toEqual(["running", "running", "queued"]);
   });
 });
 

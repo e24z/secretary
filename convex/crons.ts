@@ -7,4 +7,5 @@ crons.interval("runs with no result", { minutes: 1 }, internal.shared.runs.expir
 crons.interval("queued runs", { minutes: 1 }, internal.shared.runs.launch);
 crons.interval("the base branch and the incidents' issues", { minutes: 1 }, internal.improve.issues.sync);
 crons.interval("sessions and rested incidents", { minutes: 1 }, internal.improve.research.tidy);
+crons.interval("the ChatGPT sign-in", { minutes: 1 }, internal.shared.chatgpt.tidy);
 export default crons;

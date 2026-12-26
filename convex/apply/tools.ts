@@ -81,7 +81,7 @@ export const tools: Record<string, Tool> = {
     "Agents start by themselves when something breaks, and stop when they have tried a fix.", {},
     (ctx) => ctx.runQuery(internal.improve.research.repairs, {})),
   get_spending: look("What Secretary has cost on the model and sandboxes, in the last 24 hours and 30 days: on applying, and on research, which is it getting better at forms. " +
-    "Also the limit on research in any 24 hours, what is left of it, and how the applicant changes it. Applying has no limit. " +
+    "Also the limit on research in any 24 hours, what is left of it, and how the applicant changes it. Applying has no limit. On a ChatGPT plan, also what is used of its quota and how much is in reserve, which decides how many agents may work now. " +
     "Research includes tries with invented answers, so a cost there does not mean that a research agent has worked: list_repairs says whether one has.", {},
     (ctx) => ctx.runQuery(internal.shared.costs.spending, {})),
 };

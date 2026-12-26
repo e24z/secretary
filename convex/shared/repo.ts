@@ -68,16 +68,18 @@ export const setExam = (sha: string, state: "success" | "failure" | "pending", d
   github(`/repos/${REPO}/statuses/${sha}`, { body: { state, context: EXAM, description: description.slice(0, 140) } });
 
 const CONFIG = "workspace/config.json";
+/** The researcher's model and effort at a commit. */
+export async function researchConfig(ref: string): Promise<{ model: string; reasoning: string }> {
+  const { content } = await github<{ content: string }>(`/repos/${REPO}/contents/${CONFIG}?ref=${ref}`);
+  return JSON.parse(atob(content.replace(/\s/g, ""))).research;
+}
 /** Whether a candidate changes the researcher itself, which no exam tests: its program with its brief, or its model and effort. */
 export async function changesResearcher(sha: string): Promise<boolean> {
   const { files = [] } = await github<Compared>(`/repos/${REPO}/compare/${BASE}...${sha}?per_page=100`);
   const names = files.flatMap((f) => [f.filename, f.previous_filename ?? f.filename]);
   if (names.some((f) => /^workspace\/research\b/.test(f))) return true;
   if (!names.includes(CONFIG)) return false;
-  const research = async (ref: string) => {
-    const { content } = await github<{ content: string }>(`/repos/${REPO}/contents/${CONFIG}?ref=${ref}`);
-    return JSON.stringify(JSON.parse(atob(content.replace(/\s/g, ""))).research);
-  };
+  const research = async (ref: string) => JSON.stringify(await researchConfig(ref));
   return await research(BASE) !== await research(sha);
 }
 

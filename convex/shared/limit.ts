@@ -1,0 +1,37 @@
+// Whether the model's account has reached a limit, asked of the model itself with the smallest request there is. Plain code, for the core
+// before a research session (boxes.ts) and for a box when its model calls fail (src/runner.ts, src/session.ts).
+
+/** "usage": a ChatGPT plan's quota, which comes back by itself. "money": an API account's credits or spending cap, which its owner has to raise. */
+export interface Limit { kind: "usage" | "money"; resetsAt?: number }
+
+const seconds = (n: unknown) => typeof n === "number" && Number.isFinite(n) && n > 0 ? n * 1000 : undefined;
+
+/** The limit an error from the model speaks of, or null: a busy model is not a limit. Sign in with ChatGPT never says when it resets. */
+export function limitOf(error: any): Limit | null {
+  const why = `${error?.type} ${error?.code}`, wait = seconds(error?.resets_in_seconds ?? error?.reset_seconds);
+  if (/usage_limit|model_cooldown/u.test(why)) {
+    const resetsAt = seconds(error?.resets_at) ?? (wait && Date.now() + wait);
+    return { kind: "usage", ...(resetsAt ? { resetsAt } : {}) };
+  }
+  return /spend_limit|insufficient_quota/u.test(why) ? { kind: "money" } : null;
+}
+
+/** Ask. Null if the account will pay for a call, or if that cannot be told. The request holds only what a ChatGPT plan accepts, and
+ * the plan may report its limit after the answer has started. */
+export async function probe(base: string, model: string, headers: Record<string, string> = {}): Promise<Limit | null> {
+  try {
+    const r = await fetch(`${base}/responses`, { method: "POST", headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify({ model, input: [{ role: "user", content: "hi" }], store: false, stream: true }), signal: AbortSignal.timeout(20_000) });
+    if (r.status === 429) return limitOf(((await r.json()) as { error?: object }).error);
+    if (!r.ok) return null;
+    for (const line of (await r.text()).split("\n")) {
+      if (!line.startsWith("data: {")) continue;
+      const event = JSON.parse(line.slice(6));
+      if (event.type === "response.failed") return limitOf(event.response?.error);
+      if (event.type === "error") return limitOf(event.error ?? event);
+    }
+    return null;
+  } catch { return null; }
+}
+
+export const limitWords = (l: Limit) => `the model's account has reached its ${l.kind === "usage" ? "usage" : "spending"} limit`;

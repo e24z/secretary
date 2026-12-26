@@ -93,7 +93,7 @@ agent's attempts. The third passed, and a person merged it, as was the rule then
 - **A fill with a real person's answers has a restricted network.** It can reach the form's own site, the hosts that the form
   used when it was surveyed with nobody's data, and Secretary's records. A host the page itself uses could still receive data.
 - **Everything has a cost attached**: each model call and sandbox is recorded with what set it off. Getting better stops at $10 in any
-  24 hours unless you change it. Ask your agent what Secretary has spent, what is
+  24 hours unless you change it, and pauses when the model's account is at a limit. Ask your agent what Secretary has spent, what is
   left of that, what is being fixed, or to run fewer research agents.
 
 ## Reading the code
@@ -129,14 +129,15 @@ that can use MCP servers.
 
 **The easiest way is to let a coding agent do it.** Open Claude Code or Codex on your computer and say: "Clone
 github.com/e24z/secretary, read AGENTS.md and set up my own copy." The steps are in [`AGENTS.md`](AGENTS.md), and you can follow them yourself too. You will be asked to sign in,
-make a few accounts and enter their keys. E2B starts you with free credit; the model charges for what you use.
+make a few accounts and enter their keys. E2B starts you with free credit; the model uses your ChatGPT plan, or charges for what you use.
 
 It starts with a repository of your own, because Secretary runs `workspace/` from your `main`, and each form that fails becomes an
 issue there. Keep it private unless you want people to see it working. If it is public, the issue for a form you are applying
 on leaves out the employer. Issue titles, comments, and code to be evaluated are refused if they give its address, but nothing checks
 everything the research agent writes, so a name can still slip through.
 
-The model can be any endpoint that speaks OpenAI's Responses and Chat Completions APIs. The names of the models that read, fill
+The model can be your ChatGPT plan (Plus or Pro), by signing in with ChatGPT, or any endpoint that speaks OpenAI's Responses API, with a key.
+On a plan, research uses only quota you look set to leave unused, if you let [CodexBar](https://github.com/steipete/CodexBar) say how much that is; `AGENTS.md` has both. The names of the models that read, fill
 and research are in `workspace/config.json`.
 
 The research agent is off until you make it a GitHub App of its own on your copy, so that it can open pull requests. It is never given your

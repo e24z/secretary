@@ -5,11 +5,14 @@
 // a box of its own (src/session.ts) and reaches the core at researcher.ts. It ends when
 // the researcher stops, when its spending limit (SESSION_USD, counted by pi), the day's (RESEARCH_DAY_USD, shared/costs.ts) or
 // time limit (SESSION_MIN) is reached, or when its box stops reporting; the box sees that it ended, keeps its files
-// here, and closes. After each session its incident rests, longer each time, so one form nobody can fix does not take
-// everything; a new version reading the form, or the listing closing, ends the incident.
+// here, and closes. Before its box starts, the model is asked whether its account is at a limit; if it is, or becomes so during
+// a session, research pauses (shared/quota.ts, which also says how many sessions a ChatGPT plan has room for). After each session
+// its incident rests, longer each time, so one form nobody can fix does not take everything, except when the model's limit ended it; a new version reading the form, or the listing closing, ends the incident.
 import { ofSession, researchLeft, sessionLimit } from "../shared/costs";
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, type MutationCtx, type QueryCtx } from "../shared/functions";
+import { limitWords } from "../shared/limit";
+import { onPlan, pause, paused, sessionsNow } from "../shared/quota";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { byNeed, isPrivate } from "./incidents";
@@ -58,7 +61,7 @@ export async function start(ctx: MutationCtx, max: number) {
   if ((await ctx.db.query("research").order("desc").take(10)).some((s) => !s.incidentId && (s.endedAt ?? 0) > Date.now() - REST_MS)) return null;
   const secret = randomToken();
   const id = await ctx.db.insert("research", { status: "running", heartbeat: Date.now(), costUsd: 0, tokens: { input: 0, cached: 0, output: 0 },
-    secret, limitUsd: Math.min(Number(process.env.SESSION_USD ?? 5), left), until: Date.now() + Number(process.env.SESSION_MIN ?? 50) * 60_000, files: [] });
+    secret, limitUsd: Math.min(Number(process.env.SESSION_USD ?? 5), await onPlan(ctx) ? Infinity : left), until: Date.now() + Number(process.env.SESSION_MIN ?? 50) * 60_000, files: [] });
   await post(ctx, "core", `Research session ${id} started: ${nameOf(id)}.`);
   if (process.env.SECRETARY_IMAGE) await ctx.scheduler.runAfter(0, internal.shared.boxes.session, { id, secret, version: await currentVersion(ctx) });
   return { id, secret };
@@ -96,10 +99,11 @@ export const repairs = internalQuery({
     for (const inc of await ctx.db.query("incidents").withIndex("by_status", (q) => q.eq("status", "rereading")).collect())
       open.push({ ...await what(inc), since: when(inc._creationTime), problem: inc.problem, now: "Secretary changed since, and is reading the form again", agentsSoFar: inc.sessions ?? 0, earlier: [] });
     const closed = (await ctx.db.query("incidents").withIndex("by_status", (q) => q.eq("status", "closed")).order("desc").take(50)).filter((i) => (i.closedAt ?? 0) > Date.now() - 7 * 86_400_000);
-    const working = await running(ctx), max = await sessionLimit(ctx), left = await researchLeft(ctx);
+    const working = await running(ctx), max = await sessionLimit(ctx), left = await researchLeft(ctx), held = await paused(ctx), room = await sessionsNow(ctx, max);
     return { open, closedThisWeek: await Promise.all(closed.map(async (i) => ({ ...await what(i), at: when(i.closedAt!), because: i.resolution ?? null }))),
       agents: { working: working.length, mostAtOnce: max, startByThemselves: !process.env.RESEARCHER_APP_KEY ? "no: the research agent is not set up" : max === 0 ? "no: they are set to 0"
-        : left < WORTHWHILE_USD ? "not until some of the day's spending limit is free again" : "yes, when something breaks" } };
+        : left < WORTHWHILE_USD ? "not until some of the day's spending limit is free again" : held ? `not now: ${held.why}; Secretary looks again by itself at ${when(held.until)}`
+        : room === 0 ? "not now: the ChatGPT plan has too little quota to spare; get_spending shows it" : "yes, when something breaks" } };
   },
 });
 
@@ -218,14 +222,39 @@ export const finish = mutation({
   },
 });
 
-async function end(ctx: MutationCtx, s: Doc<"research">, outcome: string, spend?: { costUsd: number; tokens: Doc<"research">["tokens"] }) {
+const limit = v.object({ kind: v.union(v.literal("usage"), v.literal("money")), resetsAt: v.optional(v.number()) });
+
+/** Before its box started, the model's account turned out to be at a limit: as if the session had never been. */
+export const notStarted = internalMutation({
+  args: { id: v.id("research"), limit },
+  handler: async (ctx, { id, limit }) => {
+    const s = await ctx.db.get(id);
+    if (s?.status !== "running" || s.incidentId) return;
+    await ctx.db.delete("research", id);
+    await pause(ctx, limit);
+  },
+});
+
+/** The account reached a limit during the session. That says nothing about its incident, which does not rest. */
+export const atLimit = mutation({
+  args: { ...box, limit },
+  handler: async (ctx, { limit, ...args }) => {
+    const s = await boxAuth(ctx, args);
+    if (s.status !== "running") return;
+    await end(ctx, s, limitWords(limit), undefined, false);
+    await pause(ctx, limit);
+  },
+});
+
+async function end(ctx: MutationCtx, s: Doc<"research">, outcome: string, spend?: { costUsd: number; tokens: Doc<"research">["tokens"] }, rests = true) {
   await ctx.db.patch("research", s._id, { status: "ended", endedAt: Date.now(), outcome, ...spend });
   await ofSession(ctx, { ...s, ...spend });
   const said = `ended ($${(spend?.costUsd ?? s.costUsd).toFixed(2)}): ${outcome.slice(0, 500)}`;
   const inc = s.incidentId && await ctx.db.get(s.incidentId);
   if (!inc) { await post(ctx, "core", `${nameOf(s._id)}, which had claimed no incident, ${said}`); return; }
   const rest = Math.min(REST_MAX_MS, REST_MS * 2 ** Math.max(0, (inc.sessions ?? 1) - 1));
-  if (inc.status !== "closed") await ctx.db.patch("incidents", inc._id, { restUntil: Date.now() + rest });
+  if (!rests) await ctx.db.patch("incidents", inc._id, { sessions: Math.max(0, (inc.sessions ?? 1) - 1) });
+  else if (inc.status !== "closed") await ctx.db.patch("incidents", inc._id, { restUntil: Date.now() + rest });
   await post(ctx, "core", `${nameOf(s._id)}, on incident ${inc._id}, ${said}`);
 }
 
@@ -242,6 +271,6 @@ export const tidy = internalMutation({
     }
     for (const i of await ctx.db.query("incidents").withIndex("by_status", (q) => q.eq("status", "open")).collect())
       if (i.restUntil !== undefined && i.restUntil <= Date.now()) await ctx.db.patch("incidents", i._id, { restUntil: undefined });
-    if (process.env.SECRETARY_IMAGE && process.env.RESEARCHER_APP_KEY) { const max = await sessionLimit(ctx); while (await start(ctx, max)); }
+    if (process.env.SECRETARY_IMAGE && process.env.RESEARCHER_APP_KEY) { const max = await sessionsNow(ctx, await sessionLimit(ctx)); while (await start(ctx, max)); }
   },
 });

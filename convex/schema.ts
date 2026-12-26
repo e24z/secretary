@@ -4,6 +4,7 @@
 //   Applying               forms, observations, applications, runs
 //   Getting better         incidents, research, evaluations, testPackets, base, thread, reports
 //   What it all cost       costs
+//   The model's account    chatgpt, quota, pause
 //
 // Convex adds _id and _creationTime to every row. v.optional means a row may be without it; v.id("runs") points at a row of runs.
 import { defineSchema, defineTable } from "convex/server";
@@ -272,8 +273,36 @@ export default defineSchema({
     input: v.optional(v.number()),
     cached: v.optional(v.number()),
     output: v.optional(v.number()),
+    plan: v.optional(v.boolean()), // paid by a ChatGPT plan: usd is the list price, which nobody paid
     // A box:
     seconds: v.optional(v.number()),
   })
     .index("by_run", ["runId"]),
+
+  // ---- The model's account ----
+
+  // The owner's sign-in with ChatGPT (shared/chatgpt.ts). One row.
+  chatgpt: defineTable({
+    host: v.string(), // what OpenAI knows this copy as
+    pending: v.optional(v.object({ state: v.string(), verifier: v.string(), nonce: v.string(), until: v.number() })), // a sign-in under way
+    clientId: v.optional(v.string()), // there once they have signed in
+    access: v.optional(v.string()),
+    refresh: v.optional(v.string()),
+    until: v.optional(v.number()), // when the access token ends
+    renewing: v.optional(v.number()), // one renewal at a time, given up on after this
+    ended: v.optional(v.string()), // why OpenAI no longer accepts it: they have to sign in again
+  }),
+
+  // What is used of a ChatGPT plan, as CodexBar last said (shared/quota.ts). One row.
+  quota: defineTable({
+    at: v.number(),
+    windows: v.array(v.object({ used: v.number(), minutes: v.number(), resetsAt: v.number() })),
+  }),
+
+  // There while the model's account is at a limit (shared/quota.ts). One row.
+  pause: defineTable({
+    why: v.string(),
+    until: v.number(), // when to look again
+    tries: v.number(),
+  }),
 });
