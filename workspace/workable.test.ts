@@ -1,5 +1,9 @@
 // Run with: node --import tsx --test workspace/workable.test.ts
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { chromium, type Page } from "playwright-core";
 import { check, runReaders } from "../src/checker";
@@ -11,6 +15,8 @@ const phone = { key: "phone", label: "Phone", kind: "text" as const, required: t
   reader: "return await page.locator('#input_phone').inputValue();" };
 const form = `
 <main><form>
+  <input id="firstname"><input id="lastname">
+  <div data-role="dropzone"><input type="file" data-ui="resume"></div>
   <div class="iti"><span class="iti__selected-dial-code">+1</span><input id="input_phone" type="tel"></div>
   <fieldset id="availability" role="radiogroup">
     <div data-ui="option" role="radio" aria-checked="false"><input type="radio" name="available">Yes</div>
@@ -123,6 +129,28 @@ test("Workable clicks a custom radio wrapper and verifies the reader", () => wit
   assert.deepEqual(await fillWorkableWidgets(page, [question], { available: "Yes" }), [{ key: "available" }]);
   assert.deepEqual((await runReaders(page, [question])).available, { ok: true, value: "Yes" });
   assert.equal(await page.evaluate("window.submitted"), false);
+}));
+
+test("Workable fills only answered native fields and verifies attachment bytes", () => withPage(async page => {
+  const questions = [
+    { key: "given", label: "First name", kind: "text" as const, required: true, locator: "#firstname", reader: `return page.locator('#firstname').inputValue();` },
+    { key: "family", label: "Last name", kind: "text" as const, required: true, locator: "#lastname", reader: `return page.locator('#lastname').inputValue();` },
+    { key: "document", label: "Resume", kind: "file" as const, required: true, locator: '[data-ui="resume"]', reader: `return readFiles(page.locator('[data-ui="resume"]'));` },
+  ];
+  await openWorkableApplication(page);
+  const before = await runReaders(page, questions);
+  const dir = await mkdtemp(join(tmpdir(), "workable-fixture-"));
+  try {
+    const path = join(dir, "fixture.txt");
+    const content = "Attachment fixture";
+    await writeFile(path, content);
+    const packet = { given: "Fixture", document: { file: "fixture.txt", sha256: createHash("sha256").update(content).digest("hex") } };
+    assert.deepEqual(await fillWorkableWidgets(page, questions, packet, { document: path }), [{ key: "given" }, { key: "document" }]);
+    const result = await check(page, questions, packet, before);
+    assert.equal(result.pass, 1, JSON.stringify(result.statuses));
+    assert.equal(result.statuses.family, "unchanged");
+    assert.equal(await page.evaluate("window.submitted"), false);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 }));
 
 test("Workable leaves a year-only date empty rather than inventing a month", () => withPage(async page => {

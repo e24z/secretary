@@ -216,8 +216,39 @@ async function fillRadios(page: Page, questions: Question[], packet: Record<stri
   return handled;
 }
 
-/** Apply the Workable-specific widgets; the regular filler still handles the rest of the form. */
-export async function fillWorkableWidgets(page: Page, questions: Question[], packet: Record<string, unknown>) {
+const standardText = 'main form :is(input#firstname, input#lastname, input#email, input#headline, input#address, textarea[data-ui="summary"], textarea#cover_letter)';
+const standardFile = 'main form [data-role="dropzone"] input[type="file"]:is([data-ui="resume"], [data-ui="avatar"])';
+
+async function fillNativeFields(page: Page, questions: Question[], packet: Record<string, unknown>, files: Record<string, string>) {
+  const handled: { key: string }[] = [];
+  for (const q of questions) {
+    if (q.frame || q.multiple) continue;
+    try {
+      const answer = packet[q.key];
+      if (q.kind === "text" && typeof answer === "string") {
+        const field = page.locator(q.locator).and(page.locator(standardText));
+        if (await field.count() !== 1 || !await field.isEditable({ timeout: TIMEOUT }) || !await field.isVisible()) continue;
+        await field.fill(answer, { timeout: TIMEOUT });
+        await field.press("Tab", { timeout: TIMEOUT });
+        const after = await runReader(page, q);
+        if (after.ok && after.value === answer) handled.push({ key: q.key });
+      } else if (q.kind === "file" && files[q.key] && answer && typeof answer === "object" && "sha256" in answer) {
+        const input = page.locator(q.locator).and(page.locator(standardFile));
+        if (await input.count() !== 1 || !await input.locator('xpath=ancestor::*[@data-role="dropzone"][1]').isVisible()) continue;
+        const matches = async () => {
+          const observed = await runReader(page, q);
+          return observed.ok && Array.isArray(observed.value) && observed.value.some(f => f?.sha256 === answer.sha256);
+        };
+        if (!await matches()) await input.setInputFiles(files[q.key], { timeout: TIMEOUT });
+        if (await matches()) handled.push({ key: q.key });
+      }
+    } catch { /* leave other fields to the generic filler */ }
+  }
+  return handled;
+}
+
+/** Apply the Workable-specific widgets; the regular filler still handles unsupported fields. */
+export async function fillWorkableWidgets(page: Page, questions: Question[], packet: Record<string, unknown>, files: Record<string, string> = {}) {
   const handled: { key: string; reason?: string }[] = [];
   if (!await openWorkableApplication(page).catch(() => false)) return handled;
   for (const region of regionNames) {
@@ -236,7 +267,7 @@ export async function fillWorkableWidgets(page: Page, questions: Question[], pac
       if (after.ok && after.value === phone) handled.push({ key: q.key });
     } catch { /* the filler can inspect the live widget */ }
   }
-  handled.push(...await fillRadios(page, questions, packet));
+  handled.push(...await fillRadios(page, questions, packet), ...await fillNativeFields(page, questions, packet, files));
   return handled;
 }
 

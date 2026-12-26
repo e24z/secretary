@@ -31,7 +31,11 @@ export async function fill(job: { url: string; questions: Question[]; packet: Re
     const handover = await fillAshbyForm(await frontPage(), job.questions, job.packet, job.files);
     if (handover) return handover;
   } else if (workable) {
-    workableHandled = await fillWorkableWidgets(await frontPage(), job.questions, job.packet).catch(() => []);
+    workableHandled = await fillWorkableWidgets(await frontPage(), job.questions, job.packet, job.files).catch(() => []);
+    const handledKeys = new Set(workableHandled.map(item => item.key));
+    if (handledKeys.size && Object.keys(job.packet).every(key => handledKeys.has(key))) {
+      return { unfilled: workableHandled.filter(item => item.reason), closed: "" };
+    }
   }
 
   const packet: Record<string, unknown> = { ...job.packet };
