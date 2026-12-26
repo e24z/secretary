@@ -154,9 +154,7 @@ OpenAI's documented way for other apps. Their Convex keeps the sign-in and renew
 
 If it ever ends, Secretary says so in its reports; sign in again the same way.
 
-This way doesn't say what is used of the plan, so research runs one session at a time, and pauses when the limit is hit. Worth it only with the research agent on: CodexBar can say it, on a machine
-where Codex is signed in too. Install its [command line](https://github.com/steipete/CodexBar/blob/main/docs/cli.md#install), see that `codexbar usage --provider codex --source oauth` shows the
-use, and run `npm run plan -- --quota-only`. The command that prints has to run about every 10 minutes.
+We have not seen this way say what is used of the plan. If it doesn't, research runs one session at a time, and pauses when the limit is hit.
 
 ### Either way
 

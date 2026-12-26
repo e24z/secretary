@@ -1,10 +1,9 @@
 // How many research sessions may run, by how the model is paid for.
 //
 //   An API key       as many as the applicant allows; dollars are the limit (costs.ts).
-//   A ChatGPT plan   only as many as use quota the owner looks set to leave unused. With a Codex login, the model's own answers say what is
-//                    used of each window, so Secretary asks before it starts anything (`lookFirst`). Otherwise CodexBar can say, wherever they
-//                    run it (src/plan.ts). It goes by what CodexBar calls the "reserve": the share of the window that has passed less the share
-//                    of quota used. Without a recent reading, one session at a time.
+//   A ChatGPT plan   only as many as use quota the owner looks set to leave unused. The model's own answers say what is used of each window
+//                    (limit.ts), so Secretary asks before it starts anything (`lookFirst`). It goes by the "reserve": the share of the
+//                    window that has passed less the share of quota used. Without a recent reading, one session at a time.
 //
 // Either way, once the model's account says it is at a limit, research pauses and nothing is started for it until the limit should be over.
 // What the applicant asked for is never held back here.
@@ -26,14 +25,19 @@ export const onPlan = async (ctx: QueryCtx) => process.env.INFERENCE_PLAN === "c
 export interface Reading { at: number; windows: Window[] }
 
 const LOOK_MS = 10 * 60_000, FRESH_MS = 25 * 60_000; // one comes every 10 minutes while it matters, so this allows for one to be missed
+const SILENT_MS = 4 * 3_600_000; // to ask again where the answers don't say
 const DAY = 24 * 60;
 const STEP = 10, LONG_STEP = 2; // reserve for each session, in points: of a window of hours, and of a week if that is all there is. First guesses.
 
+// Pace as CodexBar works it out, whose words "in reserve" and "in deficit" are (MIT, https://github.com/steipete/CodexBar, UsagePace.swift): an even
+// use of the window, against what is used. It too says nothing of a window's first 3%, when one call can look like a deficit, and calls 2 points either way on pace.
+const EARLY = 3, ON_PACE = 2;
+
+/** The share of the window that has passed, in points. */
+const passed = (w: Window, now: number) => Math.min(100, Math.max(0, 100 * (1 - (w.resetsAt - now) / (w.minutes * 60_000))));
 /** Points of quota in reserve: negative when more is used than an even use of the window would have. */
-export function reserve(w: Window, now: number) {
-  if (now >= w.resetsAt) return 0; // it has started again since
-  return Math.min(100, Math.max(0, 100 * (1 - (w.resetsAt - now) / (w.minutes * 60_000)))) - w.used;
-}
+export const reserve = (w: Window, now: number) => now >= w.resetsAt ? 0 : passed(w, now) - w.used; // it has started again since
+export const inDeficit = (w: Window, now: number) => now < w.resetsAt && passed(w, now) >= EARLY && reserve(w, now) < -ON_PACE;
 
 /** How many sessions a plan has room for, up to `max`. */
 export function room(reading: Reading | null, now: number, max: number): number {
@@ -41,7 +45,7 @@ export function room(reading: Reading | null, now: number, max: number): number 
   if (!reading?.windows.length) return one;
   const recent = now - reading.at < FRESH_MS, long = reading.windows.filter((w) => w.minutes >= DAY), short = reading.windows.filter((w) => w.minutes < DAY);
   // An old reading of the week still counts, as it was, until that week is over.
-  if (long.some((w) => now < w.resetsAt && reserve(w, recent ? now : reading.at) < 0)) return 0;
+  if (long.some((w) => now < w.resetsAt && inDeficit(w, recent ? now : reading.at))) return 0;
   if (!recent) return one;
   const [by, step] = short.length ? [short, STEP] : [long, LONG_STEP];
   return Math.max(0, Math.min(max, ...by.map((w) => Math.floor(reserve(w, now) / step + 1e-9))));
@@ -49,17 +53,12 @@ export function room(reading: Reading | null, now: number, max: number): number 
 
 const latest = (ctx: QueryCtx) => ctx.db.query("quota").first();
 
-/** What src/plan.ts posts with PLAN_KEY, which opens nothing else: CodexBar's reading, the Codex login (codex.ts), or both. */
+/** What src/plan.ts posts with PLAN_KEY, which opens nothing else: the Codex login (codex.ts). */
 export const receive = httpAction(async (ctx, req) => {
   if (!process.env.PLAN_KEY || req.headers.get("authorization") !== `Bearer ${process.env.PLAN_KEY}`) return new Response("wrong key\n", { status: 401 });
-  const r = await req.json().catch(() => null), n = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
-  const windows = Array.isArray(r?.windows) ? r.windows.slice(0, 4) : [], login = r?.login;
-  if (login && !(typeof login.access === "string" && typeof login.account === "string" && n(login.until))) return new Response("not a login\n", { status: 400 });
-  if (login) await ctx.runMutation(internal.shared.quota.saveLogin, { access: login.access, account: login.account, until: login.until });
-  if (login && r.windows === undefined) return new Response("saved\n");
-  if (!n(r?.at) || !windows.length || !windows.every((w: any) => n(w?.used) && w.used >= 0 && w.used <= 100 && n(w.minutes) && w.minutes > 0 && n(w.resetsAt)))
-    return new Response("not a reading\n", { status: 400 });
-  await ctx.runMutation(internal.shared.quota.save, { at: Math.min(r.at, Date.now()), windows: windows.map(({ used, minutes, resetsAt }: Window) => ({ used, minutes, resetsAt })) });
+  const login = (await req.json().catch(() => null))?.login;
+  if (!(typeof login?.access === "string" && typeof login.account === "string" && Number.isFinite(login.until))) return new Response("not a login\n", { status: 400 });
+  await ctx.runMutation(internal.shared.quota.saveLogin, { access: login.access, account: login.account, until: login.until });
   return new Response("saved\n");
 });
 
@@ -74,12 +73,14 @@ export const save = internalMutation({
   },
 });
 
-/** With a Codex login, ask what is used now, if that was last heard a while ago. True if it was only asked just now: whoever wants to start
- * something on the plan waits for the next minute. Called only when there is such a thing, as asking uses a little, and can begin a window. */
+/** On a plan, ask what is used now, if that was last heard a while ago. True if it was only asked just now: whoever wants to start something on
+ * the plan waits for the next minute. Called only when there is such a thing, as asking uses a little, and can begin a window. */
 export async function lookFirst(ctx: MutationCtx) {
-  const r = await ctx.db.query("codex").first(), since = Date.now() - LOOK_MS, p = await paused(ctx);
-  if (!r || p || await lapsed(ctx) || (r.looked ?? 0) > since || ((await latest(ctx))?.at ?? 0) > since) return false;
-  await ctx.db.patch("codex", r._id, { looked: Date.now() });
+  if (!await onPlan(ctx) || await paused(ctx) || await lapsed(ctx)) return false;
+  const r = await latest(ctx), now = Date.now();
+  if (r && (r.at > now - LOOK_MS || (r.looked ?? 0) > now - (r.windows.length ? LOOK_MS : SILENT_MS))) return false;
+  if (r) await ctx.db.patch("quota", r._id, { looked: now });
+  else await ctx.db.insert("quota", { at: 0, windows: [], looked: now });
   await ctx.scheduler.runAfter(0, internal.shared.quota.look, { version: await currentVersion(ctx) });
   return true;
 }
@@ -143,7 +144,7 @@ export async function testsNow(ctx: QueryCtx): Promise<"all" | "trials" | "none"
   const p = await paused(ctx), now = Date.now();
   if ((p && !p.over) || await lapsed(ctx)) return "none";
   const r = await onPlan(ctx) ? await latest(ctx) : null;
-  return r && now - r.at < FRESH_MS && r.windows.some((w) => reserve(w, now) < 0) ? "trials" : "all";
+  return r && now - r.at < FRESH_MS && r.windows.some((w) => inDeficit(w, now)) ? "trials" : "all";
 }
 
 /** For the owner's agent (costs.ts): the plan's quota as last heard, and any pause. */
@@ -151,7 +152,7 @@ export async function quotaView(ctx: QueryCtx) {
   const r = await latest(ctx), p = await paused(ctx), now = Date.now(), iso = (at: number) => new Date(at).toISOString();
   return { ...(p ? { paused: { because: p.why, looksAgainAt: iso(p.until) } } : {}),
     ...(await lapsed(ctx) ? { codexLogin: "ended, or not sent yet: nothing can use the model until the machine it is on sends a new one" } : {}),
-    ...(await onPlan(ctx) ? { chatgptPlan: r ? { readAt: iso(r.at), recent: now - r.at < FRESH_MS,
+    ...(await onPlan(ctx) ? { chatgptPlan: r?.windows.length ? { readAt: iso(r.at), recent: now - r.at < FRESH_MS,
       windows: r.windows.map((w) => ({ hours: Math.round(w.minutes / 60), usedPercent: Math.round(w.used), inReservePercent: Math.round(reserve(w, now)), resetsAt: iso(w.resetsAt) })) }
       : "no reading yet of what is used, so one research agent at a time" } : {}) };
 }

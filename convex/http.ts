@@ -1,6 +1,6 @@
 // The web addresses: the owner's agent and its sign-in (apply/signin.ts), three small pages (setting up and
 // letting an agent in (apply/connect.ts), uploading a document, and the review page with the live view), the addresses a research session
-// uses (improve/researcher.ts), and where the Codex login and CodexBar's readings arrive (shared/quota.ts).
+// uses (improve/researcher.ts), and where the Codex login arrives (shared/quota.ts).
 import { httpRouter } from "convex/server";
 import { httpAction } from "./shared/functions";
 import { internal } from "./_generated/api";

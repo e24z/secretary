@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { limitOf, probe, windowsOf, type Window } from "../convex/shared/limit";
-import { reserve, room } from "../convex/shared/quota";
-import { fromAuth, fromEvent, fromUsage } from "../src/plan";
+import { inDeficit, reserve, room } from "../convex/shared/quota";
+import { fromAuth } from "../src/plan";
 import { fakeModel } from "./fixtures/model";
 
 const now = Date.UTC(2026, 11, 26, 12), H = 3_600_000;
@@ -29,8 +29,13 @@ describe("room on a ChatGPT plan", () => {
     expect(at(0, 0)).toBe(0);
   });
 
+  it("takes two points for on pace, and a window's first 3% for too early to say, as CodexBar does", () => {
+    expect([week(0.5, 52), week(0.5, 53), week(0.02, 9), week(0.04, 9)].map((x) => inDeficit(x, now))).toEqual([false, true, false, true]);
+    expect(room({ at: now, windows: [w(5, 0.5, 20), week(0.005, 1)] }, now, 3)).toBe(3); // a new week, and the first call of it
+  });
+
   it("starts none while the week is in deficit, however much of the short window is left", () => {
-    expect(room({ at: now, windows: [w(5, 0.9, 0), week(0.5, 51)] }, now, 3)).toBe(0);
+    expect(room({ at: now, windows: [w(5, 0.9, 0), week(0.5, 53)] }, now, 3)).toBe(0);
   });
 
   it("goes by the week where that is the only window", () => {
@@ -41,7 +46,7 @@ describe("room on a ChatGPT plan", () => {
     const old = now - 2 * H;
     expect(room(null, now, 3)).toBe(1);
     expect(room({ at: old, windows: [w(5, 0.5, 0), week(0.5, 20)] }, now, 3)).toBe(1);
-    const behind = week(0.5, 50.5); // an even use would catch up with it in under an hour, but nobody knows what was used since
+    const behind = week(0.5, 52.5); // an even use would catch up with it in under an hour, but nobody knows what was used since
     expect(room({ at: old, windows: [behind] }, now, 3)).toBe(0);
     expect(room({ at: old, windows: [behind] }, behind.resetsAt + 1, 3)).toBe(1);
   });
@@ -84,26 +89,8 @@ describe("what the model says is used of a plan", () => {
   });
 });
 
-describe("what CodexBar and Codex say", () => {
-  const event = { event: "usage_updated", provider: "codex", account: "someone@example.com", timestamp: "2026-12-26T12:00:00Z", usagePercent: 0.4, windowMinutes: 300,
-    resetAt: "2026-12-26T14:30:00Z", secondaryUsagePercent: 0.2, secondaryWindowMinutes: 10080, secondaryResetAt: "2026-12-30T00:00:00Z" };
-
-  const used = { at: now, windows: [{ used: 40, minutes: 300, resetsAt: now + 2.5 * H }, { used: 20, minutes: 10080, resetsAt: Date.UTC(2026, 11, 30) }] };
-  const printed = { provider: "codex", source: "oauth", usage: { primary: { usedPercent: 40, windowMinutes: 300, resetsAt: event.resetAt },
-    secondary: { usedPercent: 20, windowMinutes: 10080, resetsAt: event.secondaryResetAt }, tertiary: null, updatedAt: event.timestamp, accountEmail: event.account } };
-
-  it("becomes a reading that does not say whose it is", () => {
-    expect(fromEvent(event)).toEqual(used);
-    expect(fromEvent({ ...event, provider: "claude" })).toBeNull();
-    expect(fromEvent({ ...event, event: "quota_low" })).toBeNull();
-    expect(fromEvent({ event: "usage_updated", provider: "codex", timestamp: event.timestamp })).toBeNull();
-    expect(fromUsage(printed)).toEqual(used);
-    expect(fromUsage([printed])).toEqual(used);
-    expect(fromUsage([{ provider: "codex", error: { message: "signed out" } }])).toBeNull();
-    expect(fromUsage({ ...printed, usage: { ...printed.usage, primary: null } })?.windows).toEqual(used.windows.slice(1)); // a plan with no short window
-  });
-
-  it("is sent by Node alone, from any folder, with the key and the login that Codex keeps, renewed by Codex when it is about to end", async () => {
+describe("the login Codex keeps", () => {
+  it("is sent by Node alone, from any folder, with the key, renewed by Codex when it is about to end", async () => {
     const home = mkdtempSync(join(tmpdir(), "quota-")), got: { key?: string; body: object }[] = [];
     const server = createServer((req, res) => { let s = ""; req.on("data", (d) => (s += d)).on("end", () => { got.push({ key: req.headers.authorization, body: JSON.parse(s) }); res.end("saved\n"); }); });
     await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
@@ -112,31 +99,24 @@ describe("what CodexBar and Codex say", () => {
     const jwt = (exp: number) => `x.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.x`;
     const kept = (exp: number) => JSON.stringify({ tokens: { access_token: jwt(exp), refresh_token: "renews-it", account_id: "acc" } });
     mkdirSync(join(home, ".codex")); writeFileSync(auth, kept(soon));
-    writeFileSync(join(home, "codexbar"), `#!/bin/sh\necho '${JSON.stringify(printed)}'\n`, { mode: 0o755 });
     // Codex, which renews its login when asked for its account so.
     writeFileSync(join(home, "codex"), `#!${process.execPath}\nrequire("readline").createInterface({ input: process.stdin }).on("line", (l) => { const m = JSON.parse(l);
       if (m.method === "account/read" && m.params.refreshToken && process.argv[2] === "app-server") require("fs").writeFileSync(${JSON.stringify(auth)}, ${JSON.stringify(kept(later))});
       if (m.id) console.log(JSON.stringify({ id: m.id, result: {} })); });\n`, { mode: 0o755 });
-    const settings = (login: boolean) => writeFileSync(join(home, ".config", "secretary", "plan.json"),
-      JSON.stringify({ url: `http://127.0.0.1:${(server.address() as { port: number }).port}/plan`, key: "k", login, env: { PATH: `${home}:/usr/bin:/bin` } }));
-    const send = async (how: string) => {
-      const child = spawn(process.execPath, [new URL("../src/plan.ts", import.meta.url).pathname, how], { cwd: home, env: { HOME: home }, stdio: ["pipe", "ignore", "pipe"] });
+    writeFileSync(join(home, ".config", "secretary", "plan.json"),
+      JSON.stringify({ url: `http://127.0.0.1:${(server.address() as { port: number }).port}/plan`, key: "k", env: { PATH: `${home}:/usr/bin:/bin` } }));
+    const send = async () => {
+      const child = spawn(process.execPath, [new URL("../src/plan.ts", import.meta.url).pathname, "send"], { cwd: home, env: { HOME: home }, stdio: ["ignore", "ignore", "pipe"] });
       let err = ""; child.stderr.on("data", (d) => (err += d));
-      child.stdin.on("error", () => {}).end(how === "hook" ? JSON.stringify(event) : "");
       return { code: await new Promise((ok) => child.on("close", ok)), err };
     };
-    const login = { access: jwt(later), account: "acc", until: later * 1000 };
-    settings(true);
-    for (const how of ["send", "hook"]) expect((await send(how)).code).toBe(0);
-    expect(got.splice(0)).toEqual([{ key: "Bearer k", body: { ...used, login } }, { key: "Bearer k", body: { ...used, login } }]);
-    settings(false);
-    expect((await send("send")).code).toBe(0);
-    expect(got.splice(0)).toEqual([{ key: "Bearer k", body: used }]);
-    settings(true); writeFileSync(auth, '{"tokens": secret-token'); // what can be sent still is, and no token is ever said
-    const broken = await send("send");
+    expect((await send()).code).toBe(0);
+    expect(got.splice(0)).toEqual([{ key: "Bearer k", body: { login: { access: jwt(later), account: "acc", until: later * 1000 } } }]);
+    writeFileSync(auth, '{"tokens": secret-token'); // no token is ever said
+    const broken = await send();
     expect(broken.code).toBe(1);
     expect(broken.err).not.toContain("secret-token");
-    expect(got.splice(0)).toEqual([{ key: "Bearer k", body: used }]);
+    expect(got).toEqual([]);
     server.close();
     expect(readFileSync(new URL("../src/plan.ts", import.meta.url), "utf8")).not.toContain("refresh_token"); // it is never even read
     expect(() => fromAuth({ OPENAI_API_KEY: "sk-x", tokens: null })).toThrow(/not signed in with ChatGPT/);

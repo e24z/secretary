@@ -117,7 +117,7 @@ async function main() {
         console.log(adopt(at.repo) ? `This code is now in ${at.repo}.` : `${at.repo} already has a main branch, so nothing was pushed to it.`);
         done();
       } else if (what === "CHATGPT") {
-        if (hasLogin()) { setUp(true); await send("send"); done(); continue; }
+        if (hasLogin()) { setUp(); await send(); done(); continue; }
         if (signing) continue;
         signing = true;
         void signIn((d) => { run("shared/setup:say", { what, note: JSON.stringify(d) }); note("They have a code to enter in ChatGPT."); }).then((ok) => {

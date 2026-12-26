@@ -1225,16 +1225,18 @@ describe("a ChatGPT plan", () => {
     expect(await t.action(api.shared.boxes.model, { box: e2b.made[0].metadata.box })).toBeNull(); // no key is handed out
   });
 
-  it("takes readings with their own key alone, and never goes back to an older one", async () => {
-    const { t } = await setup(), at = Date.now(), windows = [{ used: 40, minutes: 300, resetsAt: at + 9_000_000 }];
+  it("takes a login with its own key alone", async () => {
+    const { t } = await setup(), login = { access: "a", account: "acc", until: Date.now() + 9_000_000 };
+    await t.mutation(internal.shared.codex.use, {});
     const post = (body: object, key = "k") => t.fetch("/plan", { method: "POST", body: JSON.stringify(body), headers: { authorization: `Bearer ${key}` } }).then((r) => r.status);
-    expect(await post({ at, windows }, "undefined")).toBe(401); // no key is set
+    expect(await post({ login }, "undefined")).toBe(401); // no key is set
     vi.stubEnv("PLAN_KEY", "k");
-    expect(await post({ at, windows }, "other")).toBe(401);
-    expect(await post({ at, windows: [{ ...windows[0], used: 140 }] })).toBe(400);
-    expect(await post({ at, windows })).toBe(200);
-    expect(await post({ at: at - 1000, windows: [{ ...windows[0], used: 1 }] })).toBe(200);
-    expect(await t.run((ctx) => ctx.db.query("quota").collect())).toMatchObject([{ at, windows }]);
+    expect(await post({ login }, "other")).toBe(401);
+    expect(await post({})).toBe(400);
+    expect(await post({ login: { ...login, until: "soon" } })).toBe(400);
+    expect(await t.run((ctx) => ctx.db.query("codex").first())).not.toHaveProperty("access");
+    expect(await post({ login })).toBe(200);
+    expect(await t.run((ctx) => ctx.db.query("codex").first())).toMatchObject(login);
   });
 
   it("counts no dollars for its model calls, only for boxes", async () => {

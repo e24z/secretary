@@ -300,12 +300,12 @@ export default defineSchema({
     account: v.optional(v.string()),
     until: v.optional(v.number()), // when it ends
     told: v.optional(v.boolean()), // that it ended
-    looked: v.optional(v.number()), // when the model was last asked what is used of the plan (shared/quota.ts)
   }),
 
-  // What is used of a ChatGPT plan, as the model or CodexBar last said (shared/quota.ts). One row.
+  // What is used of a ChatGPT plan, as the model last said (shared/quota.ts). One row.
   quota: defineTable({
     at: v.number(),
+    looked: v.optional(v.number()), // when it was last asked
     windows: v.array(v.object({ used: v.number(), minutes: v.number(), resetsAt: v.number() })),
   }),
 
