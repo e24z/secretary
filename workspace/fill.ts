@@ -44,7 +44,7 @@ export async function fill(job: { url: string; questions: Question[]; packet: Re
     closed: { type: "string", description: "only if the posting is closed: what the page says" } } });
   await runAgent({ ...config, cwd, skills: `${import.meta.dirname}/skills`, browser: true, tools: [finish.tool],
     prompt: `${brief}${greenhouse ? greenhouseFillBrief : workable ? workableFillBrief : ""}${workableHandled.length
-      ? `\nThese Workable keys have already been handled; do not re-enter them. Include any listed reason in finish: ${JSON.stringify(workableHandled)}` : ""}\n\nTask: fill the form at ${job.url}, open in the browser, from ./packet.json.` }, finish.done);
+      ? `\nWorkable fields already processed (do not re-enter them): ${JSON.stringify(workableHandled)}. Only entries here with a reason belong in unfilled. Do not list keys absent from the packet.` : ""}\n\nTask: fill the form at ${job.url}, open in the browser, from ./packet.json.` }, finish.done);
   if (!finish.done()) throw new Error("the filler stopped without handing over");
   return finish.value() as { unfilled?: { key: string; reason: string }[]; closed?: string };
 }
