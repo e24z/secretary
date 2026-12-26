@@ -45,7 +45,8 @@ each step is for. Ask them only for what only they can do: approve a sign-in, ma
 links, and never a command to run.
 
 **What they do.** They need a GitHub account and a ChatGPT plan (Plus or Pro), and nothing else: they sign in to Convex and E2B with GitHub. They open two links from you:
-Convex's, then a page of their own copy that holds the rest and ends with letting you in. Don't send them to other sites one by one.
+Convex's, then a page of their own copy that holds the rest and ends with letting you in, for which some agents have to send a third. Don't send them to other sites one by one. Ask them to stay
+around until they have pressed Allow, which comes as soon as the rest is in.
 
 **Keys.** Never ask for one in the chat, nor print one: they enter it on that page. `npx convex env list --names-only`
 shows what is already set, so you can pick up where an earlier attempt stopped. You could read the settings back
@@ -58,6 +59,9 @@ and needs the machine for only one thing: a Codex login, if they use their ChatG
 Before starting, tell them what they need, that E2B's free plan comes with $100 of credit, once, and stops when it is used up unless they add a card, and what using their ChatGPT plan
 means (the first paragraph of "Using a ChatGPT plan"). Get a yes. If they have no plan, or would rather not use it, an API key works too: see "Paying by use" below.
 The machine needs Node 22.19 or later, git, and Codex (`npm install -g @openai/codex`).
+
+**An earlier attempt** may have got part of the way. Look before you make anything: if `.env.local` in the checkout names a deployment, or their Convex account has a `secretary` project, go on with
+that one. Never make a second, and never replace an `MCP_KEY` that is set. Ask the page only for what is missing.
 
 1. **Convex**, first, because their page is on it. `npx convex login --no-open --login-flow poll --device-name secretary` prints an address: they open it on any device, choose GitHub to
    sign in, and approve. Then create the project and push the backend. If it asks for a team, `npx convex login status` lists theirs, for `--team`. If there are several, ask which. It has to be a cloud
@@ -85,8 +89,9 @@ The machine needs Node 22.19 or later, git, and Codex (`npm install -g @openai/c
    - If you see the address your sign-in wants to open, don't open it: `npm run connect -- '<that address>'` puts the question on the page they have open.
 
    If the page asks for a code, they are in another browser: `npm run connect` prints one to give them. If their agent is not you, see "Connecting to someone's Secretary".
-4. **Commit** any changes, and push them to `main`.
-5. **The image**, last, because nothing starts until it is set. It is built on E2B, takes several minutes and needs nothing from them, so start it as soon as E2B and GitHub are done. It prints the name to set.
+4. **Commit** any changes, once you have read the diff, and push them to `main`. No keys, and not `.env.local`.
+5. **The image** is what switches Secretary on: nothing starts until its name is set. It is built on E2B from the commit you are on, so do step 4 first. It takes several minutes. Steps 4 and 5 need nothing
+   from them, only E2B and GitHub done, so you can do both while they finish the page. It prints the name to set.
    ```bash
    npm run image
    npx convex env set SECRETARY_IMAGE secretary:<commit>
@@ -125,7 +130,8 @@ The setup page does steps 1 and 3. By hand, or for a copy that is already set up
    each 10% the 5-hour window has in reserve, and none while the week is in deficit, so that it uses what they would not have. On Linux and Mac, install its
    [command line](https://github.com/steipete/CodexBar/blob/main/docs/cli.md#install), which reads the same Codex login:
    `codexbar usage --provider codex --source oauth` should show the 5-hour and weekly use, or the weekly alone on some plans.
-3. **`npm run plan`** makes a key that can only send these two things, keeps it in `~/.config/secretary/plan.json`, and prints a command. Run it once, and see that it says `Sent`.
+3. **`npm run plan`** makes a key that can only send these two things, keeps it in `~/.config/secretary/plan.json`, and prints a command. Run it once, and see that it says `Sent`. If you lose the command, run
+   `npm run plan` again: the key is a new one, the command the same.
 4. **Keep it going.** This has to stay true. How is up to you, and so is putting it right when it isn't:
    - Codex on this machine is signed in, and nothing else renews that login.
    - The command runs about every 10 minutes, and no model runs for it: it is a small program, not a task for an agent.
