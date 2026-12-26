@@ -53,7 +53,8 @@ shows what is already set, so you can pick up where an earlier attempt stopped. 
 through Convex. Don't, except where a program here does it for you.
 
 **The machine is yours**, if it is one of yours. Install, change, move and repair whatever you like on it, this checkout and its scripts included, without asking them. This file says what has to
-be true, and its commands are one way there: if one doesn't suit your machine, or breaks, do it another way. What isn't yours to decide is theirs: their keys, their data, their money, and who is let in.
+be true, and its commands are one way there: if one doesn't suit your machine, or breaks, do it another way. Where that stops: they say yes to every sign-in, to spending, and to letting an agent in, and they
+submit their applications themselves. Their keys and data stay theirs.
 Once set up, Secretary runs in the cloud and needs the machine for only one thing: a Codex login, if they use their ChatGPT plan that way (below). So that has to be somewhere that lasts.
 
 Before starting, tell them what they need, that E2B's free plan comes with $100 of credit, once, and stops when it is used up unless they add a card, and what using their ChatGPT plan
