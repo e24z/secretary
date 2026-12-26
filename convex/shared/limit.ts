@@ -1,8 +1,10 @@
 // Whether the model's account has reached a limit, asked of the model itself with the smallest request there is. Plain code, for the core
 // before a research session (boxes.ts) and for a box when its model calls fail (src/runner.ts, src/session.ts).
+import { v } from "convex/values";
 
 /** "usage": a ChatGPT plan's quota, which comes back by itself. "money": an API account's credits or spending cap, which its owner has to raise. */
 export interface Limit { kind: "usage" | "money"; resetsAt?: number }
+export const limitArg = v.object({ kind: v.union(v.literal("usage"), v.literal("money")), resetsAt: v.optional(v.number()) });
 
 const seconds = (n: unknown) => typeof n === "number" && Number.isFinite(n) && n > 0 ? n * 1000 : undefined;
 

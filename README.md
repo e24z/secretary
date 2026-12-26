@@ -137,7 +137,7 @@ on leaves out the employer. Issue titles, comments, and code to be evaluated are
 everything the research agent writes, so a name can still slip through.
 
 The model can be your ChatGPT plan (Plus or Pro), through a Codex login, or any endpoint that speaks OpenAI's Responses API, with a key.
-On a plan, research uses only quota you look set to leave unused. `AGENTS.md` says how. The names of the models that read, fill
+On a plan, your applications go first, and research uses only what is spare: it leaves you 20% in reserve in the 5-hour window, and never puts your week in deficit. Tell your agent to change that, or ask it how it stands. The names of the models that read, fill
 and research are in `workspace/config.json`.
 
 The research agent is off until you turn it on. It opens pull requests through a GitHub App of your own. It is never given your

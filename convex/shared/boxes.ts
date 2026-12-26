@@ -100,7 +100,7 @@ export const session = internalAction({
       const { base, headers } = await inference(ctx);
       let windows: Window[] | undefined;
       const limit = await probe(base, (await researchConfig(version)).model, headers, (w) => { windows = w; });
-      if (windows) await ctx.runMutation(internal.shared.quota.save, { at: Date.now(), windows });
+      if (windows) await ctx.runMutation(internal.shared.quota.save, { at: Date.now(), windows, session: session.id });
       if (limit) { await ctx.runMutation(internal.improve.research.notStarted, { id: session.id, limit }); return; }
       await ctx.runMutation(internal.shared.quota.works, {});
       await start(ctx, "session", version, { SESSION_ID: session.id, SESSION_SECRET: session.secret, CORE_URL: `${process.env.CONVEX_SITE_URL}/research`, BOT: await researcherName(),

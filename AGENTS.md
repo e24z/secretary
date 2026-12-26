@@ -133,10 +133,16 @@ The setup page does steps 1 and 2. By hand, or for a copy that is already set up
    To check, whenever you next use Secretary: `get_spending` shows `chatgptPlan`, and no `codexLogin`. The one thing here that
    needs the person is a new sign-in, if Codex's has ended.
 
-If the machine stops, nothing changes until the token ends. Then everything that needs the model stops, applications too, and Secretary says so in its reports.
+If the machine stops, nothing changes until the token ends. Then everything waits for a new one, applications too, and Secretary says so in its reports.
 
-With the research agent on, it runs one session for each 10% the 5-hour window has in reserve, and none while the week is in deficit, so that it uses what they would not have. The model's answers
-say what is used, so this needs nothing more.
+**How much of it is used.** One rule, by pace: a plan is in reserve when less of a window is used than has passed of it, and in deficit when more is.
+- What they ask for goes first, and may use all of the plan.
+- Research gets only what is in reserve beyond the 20% it leaves them in the 5-hour window. Halfway through with 20% used, 30% is in reserve and 10% is spare: room for one session.
+  It also needs the week to have in reserve what the session will take, so research never puts the week in deficit. What a session takes is measured, after a first guess of 10% of the 5 hours and 2% of the week.
+- They change the 20% by telling their agent (`save_settings`, `keep`), and `get_spending` says in words how it stands and why that many agents may work.
+- At the plan's limit, a form that needs the model waits instead of failing. Reading goes on by itself afterwards. For filling, their agent is told when it can be started, as they have to be there to review it.
+
+The model's answers say what is used, so this needs nothing more.
 
 To stop using the plan: `npx convex run shared/codex:disconnect`. Model calls go back to the API key, if there is one.
 

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { limitOf, probe, windowsOf, type Window } from "../convex/shared/limit";
-import { inDeficit, reserve, room } from "../convex/shared/quota";
+import { explain, inDeficit, reserve, room, spare, type Reading, type Rule } from "../convex/shared/quota";
 import { fromAuth } from "../src/plan";
 import { fakeModel } from "./fixtures/model";
 
@@ -22,33 +22,51 @@ describe("room on a ChatGPT plan", () => {
     expect(reserve({ ...w(5, 1, 90), resetsAt: now - 1 }, now)).toBe(0); // started again
   });
 
-  it("starts a session for each 10% of the short window, up to the applicant's number", () => {
-    const at = (used: number, max = 3) => room({ at: now, windows: [w(5, 0.5, used), week(0.5, 20)] }, now, max);
-    expect([55, 45, 40, 30, 20, 0].map((u) => at(u))).toEqual([0, 0, 1, 2, 3, 3]);
-    expect(at(0, 1)).toBe(1);
-    expect(at(0, 0)).toBe(0);
+  const guess: Rule = { keep: 20, took: () => undefined };
+  const at = (windows: Window[], max = 3, rule: Rule = guess) => room({ at: now, windows }, now, max, rule);
+
+  it("starts a session for each 10% of the 5 hours in reserve beyond the 20% it leaves, up to the applicant's number", () => {
+    expect([55, 40, 30, 21, 20, 10, 0].map((u) => at([w(5, 0.5, u), week(0.5, 10)]))).toEqual([0, 0, 0, 0, 1, 2, 3]);
+    expect([0, 0.2, 0.29, 0.3, 0.4].map((p) => at([w(5, p, 0), week(0.5, 10)]))).toEqual([0, 0, 0, 1, 2]); // nothing used: none for the first hour and a half
+    expect([1, 0].map((max) => at([w(5, 0.5, 0), week(0.5, 10)], max))).toEqual([1, 0]);
   });
 
-  it("takes two points for on pace, and a window's first 3% for too early to say, as CodexBar does", () => {
-    expect([week(0.5, 52), week(0.5, 53), week(0.02, 9), week(0.04, 9)].map((x) => inDeficit(x, now))).toEqual([false, true, false, true]);
-    expect(room({ at: now, windows: [w(5, 0.5, 20), week(0.005, 1)] }, now, 3)).toBe(3); // a new week, and the first call of it
+  it("leaves what the applicant chose instead, and goes by what a session took once that is known", () => {
+    const by = (keep: number, took?: number) => at([w(5, 0.5, 20)], 5, { keep, took: () => took });
+    expect([0, 10, 20, 40, 100].map((keep) => by(keep))).toEqual([3, 2, 1, 0, 0]);
+    expect([2, 5, 10, 11].map((took) => by(20, took))).toEqual([5, 2, 1, 0]);
   });
 
-  it("starts none while the week is in deficit, however much of the short window is left", () => {
-    expect(room({ at: now, windows: [w(5, 0.9, 0), week(0.5, 53)] }, now, 3)).toBe(0);
+  it("sets nothing aside in the week, but starts only what keeps it out of deficit", () => {
+    const by = (passed: number, used: number, rule = guess) => at([w(5, 0.9, 0), week(passed, used)], 3, rule);
+    expect([50, 49, 48, 46, 44].map((u) => by(0.5, u))).toEqual([0, 0, 1, 2, 3]);
+    expect(Array.from({ length: 169 }, (_, h) => by(h / 168, 0) > 0).indexOf(true)).toBe(4); // hours into a new week
+    expect(by(0.5, 46, { keep: 20, took: (m) => m > 1440 ? 5 : undefined })).toBe(0); // 4 points in reserve, and a session takes 5
   });
 
-  it("goes by the week where that is the only window", () => {
-    expect([49, 47, 45].map((u) => room({ at: now, windows: [week(0.5, u)] }, now, 3))).toEqual([0, 1, 2]);
+  it("starts none unless every window has some to spare", () => {
+    expect(at([w(5, 0.9, 0), week(0.5, 55)])).toBe(0);
+    expect(at([w(5, 0.9, 80), week(0.5, 0)])).toBe(0);
+    expect([50, 48, 46].map((u) => at([week(0.5, u)]))).toEqual([0, 1, 2]); // a plan may have only the week
   });
 
   it("allows one at a time without a recent reading, unless the week was in deficit when last read", () => {
-    const old = now - 2 * H;
-    expect(room(null, now, 3)).toBe(1);
-    expect(room({ at: old, windows: [w(5, 0.5, 0), week(0.5, 20)] }, now, 3)).toBe(1);
+    const old = now - 2 * H, room3 = (r: Reading | null, when = now) => room(r, when, 3, guess);
+    expect([week(0.5, 52), week(0.5, 53), week(0.02, 9), week(0.04, 9)].map((x) => inDeficit(x, now))).toEqual([false, true, false, true]); // 2 points are on pace, and 3% too early to say
+    expect(room3(null)).toBe(1);
+    expect(room3({ at: old, windows: [w(5, 0.5, 0), week(0.5, 20)] })).toBe(1);
     const behind = week(0.5, 52.5); // an even use would catch up with it in under an hour, but nobody knows what was used since
-    expect(room({ at: old, windows: [behind] }, now, 3)).toBe(0);
-    expect(room({ at: old, windows: [behind] }, behind.resetsAt + 1, 3)).toBe(1);
+    expect(room3({ at: old, windows: [behind] })).toBe(0);
+    expect(room3({ at: old, windows: [behind] }, behind.resetsAt + 1)).toBe(1);
+  });
+
+  it("says why, in those words", () => {
+    const say = (windows: Window[], rule: Rule = guess) => explain({ at: now, windows }, now, 3, rule);
+    expect(say([w(5, 0.5, 20), week(0.1, 1)])).toBe("The 5-hour window is 50% through and 20% used, so 30% in reserve. Research leaves the applicant 20% in reserve, so 10% is spare. "
+      + "An agent takes about 10%, a guess until a few have been measured. The week is 10% through and 1% used, so 9% in reserve. Research only keeps it out of deficit, so 9% is spare. "
+      + "An agent takes about 2%, a guess until a few have been measured. So 1 research agent may work now. What the applicant asks for is never held back for this.");
+    expect(say([w(5, 0.5, 70)], { keep: 20, took: () => 6 })).toMatch(/70% used, so 20% in deficit\..* nothing is spare\. An agent takes about 6%, going by the last ones\. So no research agent may work now\./);
+    expect(explain(null, now, 3, guess)).toMatch(/1 research agent may work at a time/);
   });
 });
 

@@ -60,7 +60,7 @@ export const spending = internalQuery({
     return { last24Hours: await over(1), last30Days: await over(30),
       research: { on: await researchOn(ctx), agentsAtOnce: await sessionLimit(ctx), agentsAllowedNow: await sessionsNow(ctx, await sessionLimit(ctx)), limitUsdIn24Hours: dayLimit(), leftUsd: usd(Math.max(0, await researchLeft(ctx))),
         toChangeLimit: "in their copy of the repository: npx convex env set RESEARCH_DAY_USD <dollars>", toChangeAgents: "save_settings, agents; 0 stops them" },
-      ...await quotaView(ctx),
+      ...await quotaView(ctx, await sessionLimit(ctx)),
       researchCovers: "Secretary's own tries at reading and filling forms with invented answers, as well as its research agents; list_repairs says whether an agent has worked",
       notCounted: `Convex's own bill, and you${await onPlan(ctx) ? "; model calls use their ChatGPT plan, so only sandboxes cost dollars" : ""}` };
   },

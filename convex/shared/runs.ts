@@ -10,24 +10,28 @@ import { advance } from "../improve/evaluations";
 import { testFilled, tryFilling } from "../improve/testfill";
 import { application } from "../apply/application";
 import { ofRun, researchLeft } from "./costs";
-import { lookFirst, testsNow } from "./quota";
+import { lapsed } from "./codex";
+import { limitArg } from "./limit";
+import { held, lookFirst, pause, testsNow } from "./quota";
 import { publish } from "../apply/events";
 import type { Packet } from "./types";
 
 const byStatus = (ctx: QueryCtx, status: Doc<"runs">["status"]) => ctx.db.query("runs").withIndex("by_status", (q) => q.eq("status", status));
 
-/** Claim queued runs, oldest first, while fewer than RUN_CONCURRENCY are running, and start each one's box. Trials, evaluations
- * and test fills wait while the day's research limit is spent, or the model's account has none to spare (quota.ts); whatever an applicant may be waiting for does not. */
+/** Claim queued runs, what applicants asked for first and then the oldest, while fewer than RUN_CONCURRENCY are running, and start each one's box. Trials, evaluations
+ * and test fills wait while the day's research limit is spent, or the model's account has none to spare (quota.ts); whatever an applicant may be waiting for does not,
+ * unless it has shown that it needs the model, and the account is at its limit. */
 export const launch = internalMutation({
   args: {},
   handler: async (ctx) => {
-    if (!process.env.SECRETARY_IMAGE) return;
+    if (!process.env.SECRETARY_IMAGE || await lapsed(ctx)) return; // no box starts without a way to the model
     const room = Number(process.env.RUN_CONCURRENCY ?? 8) - (await byStatus(ctx, "running").collect()).length;
     const queued = await byStatus(ctx, "queued").collect(), testing = (r: Doc<"runs">) => !!r.trial || !!r.evaluationId || isTestFill(r);
     const tests = !queued.some(testing) ? "all" : await researchLeft(ctx) <= 0 || await lookFirst(ctx) ? "none" : await testsNow(ctx);
-    const may = (r: Doc<"runs">) => !testing(r) || tests === "all" || (tests === "trials" && !!r.trial);
-    for (const r of queued.filter(may).slice(0, Math.max(0, room))) {
-      await ctx.db.patch("runs", r._id, { status: "running", claimedAt: Date.now() });
+    const wait = await held(ctx);
+    const may = (r: Doc<"runs">) => r.waits && wait ? false : !testing(r) || tests === "all" || (tests === "trials" && !!r.trial);
+    for (const r of queued.filter(may).sort((a, b) => Number(testing(a)) - Number(testing(b))).slice(0, Math.max(0, room))) {
+      await ctx.db.patch("runs", r._id, { status: "running", claimedAt: Date.now(), waits: undefined });
       await ctx.scheduler.runAfter(0, internal.shared.boxes.run, { id: r._id, secret: r.secret, version: r.version, applicant: !!r.applicationId });
     }
   },
@@ -130,21 +134,31 @@ export const addFile = mutation({
  * A survey may report the posting closed; a visible form is then marked closed (held-out ones only by an evaluation).
  * The current version's own surveys serve applicants: one that reads the form moves those waiting on to answering and
  * closes the form's incident; one that finds the listing closed tells them; one the core itself broke is tried once
- * more; any other failure opens or keeps the form's incident (convex/improve/incidents.ts). A form just read is tried at
+ * more; one that needed the model while its account was at a limit (`limit`) waits for that to be over, and is no failure of anyone's; any other failure opens or keeps the form's incident (convex/improve/incidents.ts). A form just read is tried at
  * once with invented answers, if the applicant is applying there (convex/improve/testfill.ts).
  */
 export const finish = mutation({
-  args: { id: v.id("runs"), secret: v.string(), error: v.optional(v.string()), coreError: v.optional(v.string()),
+  args: { id: v.id("runs"), secret: v.string(), error: v.optional(v.string()), coreError: v.optional(v.string()), limit: v.optional(limitArg),
     result: v.optional(v.any()), handover: v.optional(v.any()), closed: v.optional(v.string()),
     observation: v.optional(v.object({ questions: v.any() })),
     spent: v.optional(v.array(v.object({ model: v.string(), input: v.number(), cached: v.number(), output: v.number(), usd: v.number() }))) }, // what its code's model calls cost, by model
-  handler: async (ctx, { id, secret, error, coreError, result, handover, closed, observation, spent }) => {
+  handler: async (ctx, { id, secret, error, coreError, limit, result, handover, closed, observation, spent }) => {
     const run = await runAuth(ctx, id, secret);
     if (run.status !== "running") throw new ConvexError(`run is ${run.status}`);
+    if (limit) await pause(ctx, limit);
+    // An applicant's fill is for when they are there to review it, and a trial for the researcher who is watching. Anything else can wait.
+    if (limit && !run.trial && !(run.kind === "fill" && run.applicationId)) {
+      await ctx.db.patch("runs", id, { status: "queued", waits: true, claimedAt: undefined, liveUrl: undefined });
+      await ofRun(ctx, run, run.claimedAt!, spent);
+      await launchSoon(ctx);
+      if (run.kind === "survey" && !run.evaluationId) for (const app of (await ctx.db.query("applications").withIndex("by_form", (q) => q.eq("formId", run.formId)).collect()).filter((a) => a.state.kind === "observing"))
+        await publish(ctx, "waits", app._id);
+      return;
+    }
     // A private fill can contain applicant data even in its claimed listing-closure text. Confirm
     // closure independently on the public page; keep the original handover private.
     if (closed && run.kind === "fill" && run.applicationId) error ??= "The fill reported the listing closed before review.";
-    await ctx.db.patch("runs", id, { status: error || coreError ? "failed" : "done", error, coreError, result, handover, closed: run.kind === "survey" ? closed : undefined, endedAt: Date.now() });
+    await ctx.db.patch("runs", id, { status: error || coreError ? "failed" : "done", waits: limit && true, error, coreError, result, handover, closed: run.kind === "survey" ? closed : undefined, endedAt: Date.now() });
     await ofRun(ctx, run, run.claimedAt!, spent);
     await launchSoon(ctx); // there is room for another
     if (closed && run.kind === "survey" && !run.holdout && !error && !coreError) await ctx.db.patch("forms", run.formId, { closed });
@@ -176,9 +190,9 @@ export const finish = mutation({
       const app = await ctx.db.get(run.applicationId);
       if (app?.runId !== id || app.state.kind !== "filling") return;
       const problem = fillProblem({ error, coreError, result });
-      if (problem) await fillFailed(ctx, { ...run, error, coreError, result }, problem);
+      if (problem && !limit) await fillFailed(ctx, { ...run, error, coreError, result }, problem);
       await application.send(ctx, run.applicationId, { type: error || coreError ? "FILL_FAILED" : "FILLED" });
-      await publish(ctx, error || coreError ? "fillFailed" : "review", run.applicationId);
+      await publish(ctx, limit ? "waits" : error || coreError ? "fillFailed" : "review", run.applicationId);
     }
   },
 });

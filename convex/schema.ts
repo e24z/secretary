@@ -41,6 +41,9 @@ export const side = v.union(v.literal("current"), v.literal("candidate"));
 /** What a run does: read a form's questions, or fill them in. */
 const runKind = v.union(v.literal("survey"), v.literal("fill"));
 
+/** What is used of each window of a ChatGPT plan (shared/limit.ts). */
+const windows = v.array(v.object({ used: v.number(), minutes: v.number(), resetsAt: v.number() }));
+
 const files = v.array(v.object({ name: v.string(), storageId: v.id("_storage") }));
 
 export default defineSchema({
@@ -54,6 +57,7 @@ export default defineSchema({
       // false: use their own CV as it is. Unset until they choose.
       tailor: v.optional(v.boolean()),
       agents: v.optional(v.number()), // how many research sessions may run at once; 0 for none (shared/costs.ts)
+      keep: v.optional(v.number()), // of a ChatGPT plan's 5-hour window, how many points in reserve research leaves them (shared/quota.ts)
     })),
   }),
 
@@ -142,6 +146,8 @@ export default defineSchema({
     why: v.optional(why), // what set it off: where its cost goes
     retry: v.optional(v.boolean()), // the core's one retry of an applicant's survey after the core itself failed
 
+    waits: v.optional(v.boolean()), // it needed the model, whose account was at a limit: queued again until that is over, or, an applicant's fill, ended
+
     // Only when it tests Secretary. A test packet with neither a trial nor an evaluation is a test fill (improve/testfill.ts).
     trial: v.optional(v.boolean()), // the researcher ran it once, to look: kept and visible, never scored
     testPacketId: v.optional(v.id("testPackets")),
@@ -201,6 +207,8 @@ export default defineSchema({
     version: v.optional(v.string()),
     model: v.optional(v.string()),
     reasoning: v.optional(v.string()),
+    // On a ChatGPT plan that says: what was used as it started, and what it took, in points (shared/quota.ts).
+    quota: v.optional(v.object({ from: windows, took: v.optional(v.array(v.object({ minutes: v.number(), points: v.number() }))) })),
     // Sessions before 22 December have none of these:
     secret: v.optional(v.string()),
     limitUsd: v.optional(v.number()),
@@ -294,7 +302,7 @@ export default defineSchema({
   quota: defineTable({
     at: v.number(),
     looked: v.optional(v.number()), // when it was last asked
-    windows: v.array(v.object({ used: v.number(), minutes: v.number(), resetsAt: v.number() })),
+    windows,
   }),
 
   // There while the model's account is at a limit (shared/quota.ts). One row.

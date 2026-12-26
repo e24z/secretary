@@ -11,7 +11,7 @@
 import { ofSession, researchLeft, sessionLimit } from "../shared/costs";
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, type MutationCtx, type QueryCtx } from "../shared/functions";
-import { limitWords } from "../shared/limit";
+import { limitArg, limitWords } from "../shared/limit";
 import { lookFirst, onPlan, pause, paused, sessionsNow } from "../shared/quota";
 import { researches } from "../shared/repo";
 import { internal } from "../_generated/api";
@@ -104,7 +104,7 @@ export const repairs = internalQuery({
     return { open, closedThisWeek: await Promise.all(closed.map(async (i) => ({ ...await what(i), at: when(i.closedAt!), because: i.resolution ?? null }))),
       agents: { working: working.length, mostAtOnce: max, startByThemselves: !researches() ? "no: the research agent is not set up" : max === 0 ? "no: they are set to 0"
         : left < WORTHWHILE_USD ? "not until some of the day's spending limit is free again" : held ? `not now: ${held.why}; Secretary looks again by itself at ${when(held.until)}`
-        : room === 0 ? "not now: the ChatGPT plan has too little quota to spare; get_spending shows it" : "yes, when something breaks" } };
+        : room === 0 ? "not now: the ChatGPT plan has too little in reserve beyond what is kept for the applicant; get_spending says why, and how to change it" : "yes, when something breaks" } };
   },
 });
 
@@ -223,11 +223,9 @@ export const finish = mutation({
   },
 });
 
-const limit = v.object({ kind: v.union(v.literal("usage"), v.literal("money")), resetsAt: v.optional(v.number()) });
-
 /** Before its box started, the model's account turned out to be at a limit: as if the session had never been. */
 export const notStarted = internalMutation({
-  args: { id: v.id("research"), limit },
+  args: { id: v.id("research"), limit: limitArg },
   handler: async (ctx, { id, limit }) => {
     const s = await ctx.db.get(id);
     if (s?.status !== "running" || s.incidentId) return;
@@ -238,7 +236,7 @@ export const notStarted = internalMutation({
 
 /** The account reached a limit during the session. That says nothing about its incident, which does not rest. */
 export const atLimit = mutation({
-  args: { ...box, limit },
+  args: { ...box, limit: limitArg },
   handler: async (ctx, { limit, ...args }) => {
     const s = await boxAuth(ctx, args);
     if (s.status !== "running") return;
@@ -250,6 +248,7 @@ export const atLimit = mutation({
 async function end(ctx: MutationCtx, s: Doc<"research">, outcome: string, spend?: { costUsd: number; tokens: Doc<"research">["tokens"] }, rests = true) {
   await ctx.db.patch("research", s._id, { status: "ended", endedAt: Date.now(), outcome, ...spend });
   await ofSession(ctx, { ...s, ...spend });
+  if (s.quota) await ctx.scheduler.runAfter(0, internal.shared.quota.look, { version: s.version ?? await currentVersion(ctx), session: s._id }); // to see what it took
   const said = `ended ($${(spend?.costUsd ?? s.costUsd).toFixed(2)}): ${outcome.slice(0, 500)}`;
   const inc = s.incidentId && await ctx.db.get(s.incidentId);
   if (!inc) { await post(ctx, "core", `${nameOf(s._id)}, which had claimed no incident, ${said}`); return; }
