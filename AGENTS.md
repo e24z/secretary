@@ -52,9 +52,9 @@ around until they have pressed Allow, which comes as soon as the rest is in.
 shows what is already set, so you can pick up where an earlier attempt stopped. You could read the settings back
 through Convex. Don't, except where a program here does it for you.
 
-**The machine is yours to look after**, if it is one of yours: install what is missing, choose how things keep running, and repair what breaks, without asking them. This file says what
-must be true and gives commands that get there. Keep everything under your home folder, so that it outlives a restart. Once set up, Secretary runs in the cloud
-and needs the machine for only one thing: a Codex login, if they use their ChatGPT plan that way (below).
+**The machine is yours**, if it is one of yours. Install, change, move and repair whatever you like on it, this checkout and its scripts included, without asking them. This file says what has to
+be true, and its commands are one way there: if one doesn't suit your machine, or breaks, do it another way. What isn't yours to decide is theirs: their keys, their data, their money, and who is let in.
+Once set up, Secretary runs in the cloud and needs the machine for only one thing: a Codex login, if they use their ChatGPT plan that way (below). So that has to be somewhere that lasts.
 
 Before starting, tell them what they need, that E2B's free plan comes with $100 of credit, once, and stops when it is used up unless they add a card, and what using their ChatGPT plan
 means (the first paragraph of "Using a ChatGPT plan"). Get a yes. If they have no plan, or would rather not use it, an API key works too: see "Paying by use" below.
@@ -73,7 +73,7 @@ that one. Never make a second, and never replace an `MCP_KEY` that is set. Ask t
    ```
    `MCP_KEY` protects their copy. They never need to see it.
 2. **Their page.** This prints its link, for you to send at once, then does your part of each thing they do there, and exits when everything is in. The words after `--` are the names of
-   what the page asks for, typed as they are, not values. Run it in the background where you can read what it prints. If it is cut short, `npm run setup` alone goes on with the same page.
+   what the page asks for, typed as they are, not values. If it is cut short, `npm run setup` alone goes on with the same page.
    ```bash
    npm run setup -- GITHUB E2B_API_KEY CHATGPT
    ```
@@ -132,7 +132,7 @@ The setup page does steps 1 and 3. By hand, or for a copy that is already set up
    `codexbar usage --provider codex --source oauth` should show the 5-hour and weekly use, or the weekly alone on some plans.
 3. **`npm run plan`** makes a key that can only send these two things, keeps it in `~/.config/secretary/plan.json`, and prints a command. Run it once, and see that it says `Sent`. If you lose the command, run
    `npm run plan` again: the key is a new one, the command the same.
-4. **Keep it going.** This has to stay true. How is up to you, and so is putting it right when it isn't:
+4. **Keep it going.** This has to stay true, however you like to do it, and when it isn't, put it right:
    - Codex on this machine is signed in, and nothing else renews that login.
    - The command runs about every 10 minutes, and no model runs for it: it is a small program, not a task for an agent.
    - Both come back after the machine is restarted or replaced.

@@ -84,7 +84,7 @@ export function setUp(login: boolean) {
   writeFileSync(file, JSON.stringify({ url, key, login, env: { PATH: process.env.PATH ?? "", ...(process.env.CODEX_HOME ? { CODEX_HOME: process.env.CODEX_HOME } : {}) } } satisfies Settings), { mode: 0o600 });
   const command = [process.execPath, fileURLToPath(import.meta.url)];
   const hook = { id: "secretary", enabled: true, event: "usage_updated", provider: "codex", executable: command[0], arguments: [command[1], "hook"], timeoutSeconds: 60 };
-  console.log(`Run this now, and then every 10 minutes from a timer of the system's:\n\n${command.join(" ")} send\n\n` +
+  console.log(`Run this now, and keep it running about every 10 minutes, by whatever means suit this machine but a model:\n\n${command.join(" ")} send\n\n` +
     `Only if CodexBar here is the Mac app without its command line, add this too, to hooks.events in its config, and set hooks.enabled to true:\n\n${JSON.stringify(hook, null, 2)}`);
 }
 
