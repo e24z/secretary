@@ -9,7 +9,7 @@ import { internalMutation, internalQuery, type QueryCtx } from "./functions";
 import { randomToken, sha256 } from "./lib";
 
 const HOUR = 3_600_000;
-export const WANTS = ["GITHUB", "E2B_API_KEY", "CHATGPT", "INFERENCE_API_KEY"]; // in the order the page asks for them
+export const WANTS = ["GITHUB", "MODAL", "E2B_API_KEY", "CHATGPT", "INFERENCE_API_KEY"]; // in the order the page asks for them
 
 const row = async (ctx: QueryCtx) => { const r = await ctx.db.query("setup").first(); return r && r.until > Date.now() ? r : null; };
 /** Whose turn it is: the holder of a link's token, or someone GitHub sent back with what it was given to return. */

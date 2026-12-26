@@ -1,7 +1,7 @@
 // The page where a new owner does their part (convex/apply/connect.ts), and what the machine that sets the copy up makes of it (src/setup.ts).
 import { execFileSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { register } from "@convex-dev/mcp/test";
@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => { process.env.REPO = ""; }); // not made yet
 import { components, internal } from "../convex/_generated/api";
 import schema from "../convex/schema";
-import { adopt, deviceCode, installedOn, settings, signIn } from "../src/setup";
+import { adopt, deviceCode, installedOn, modalToken, settings, signIn } from "../src/setup";
 
 const modules = import.meta.glob("../convex/**/*.*s");
 beforeEach(() => { vi.stubEnv("CONVEX_SITE_URL", "https://site.test"); vi.stubEnv("MCP_KEY", "mcp-key"); });
@@ -91,6 +91,22 @@ describe("the page", () => {
     expect((await visit("/connect", { say: "yes", request: "r1" })).to).toMatch(/^https:\/\/muse\.test\/back\?code=/);
     expect((await visit("/connect")).status).toBe(404); // over
     expect(await t.run((ctx) => ctx.db.query("setup").collect())).toEqual([]);
+  });
+
+  it("has them set Modal's limit before anything is asked of it, then gives them a link to approve", async () => {
+    const { t, visit, open, entered, moved } = world();
+    await visit(await open(["MODAL"]));
+    const first = (await visit("/connect")).html;
+    expect(first).toMatch(/Workspace budget<\/b> to <b>\$30[\s\S]*My limit is \$30/);
+    expect((await entered())!.got).toEqual({});
+    await visit("/connect", { do: "modal" });
+    expect((await entered())!.got).toEqual({ MODAL: "asked" });
+    await t.mutation(internal.shared.setup.say, { what: "MODAL", note: JSON.stringify({ url: "https://modal.com/token-flow/tf-1", code: "ABCD-1234" }) });
+    expect((await visit("/connect")).html).toMatch(/href="https:\/\/modal\.com\/token-flow\/tf-1"[\s\S]*ABCD-1234/);
+    await t.mutation(internal.shared.setup.say, { what: "MODAL", again: true });
+    expect((await visit("/connect")).html).toContain("My limit is $30");
+    await moved("MODAL");
+    expect((await visit("/connect")).html).toMatch(/class=done>Modal<svg/);
   });
 
   it("opens for someone who comes by their agent's own sign-in and gives the code, and keeps the question for the end", async () => {
@@ -187,6 +203,19 @@ describe("the machine that sets it up", () => {
     git(here, "commit", "-q", "--allow-empty", "-m", "two");
     expect(adopt("sam/secretary", here, server)).toBe(false);
     expect(git(join(dir, "sam", "secretary.git"), "rev-parse", "main")).not.toBe(git(here, "rev-parse", "HEAD"));
+  });
+
+  it("gets a token by Modal's own program, and leaves it nowhere on the machine", async () => {
+    // As modal 1.5.0 prints it, against a stand-in for Modal.
+    const dir = mkdtempSync(join(tmpdir(), "modal-test-")), program = join(dir, "modal"), url = `https://modal.com/token-flow/tf-${"A".repeat(90)}`;
+    const says = (end: string) => { writeFileSync(program, `#!/bin/sh\necho "$MODAL_CONFIG_PATH" > ${dir}/where\necho "Was not able to launch web browser\nPlease go to this URL manually and complete the flow:\n\n${url}\n"\nsleep 0.2\necho "Enter this code: ABCD-1234\n"\nsleep 1.5\n${end}\n`); chmodSync(program, 0o755); };
+    const shown: object[] = [];
+    says(`printf '[secretary]\ntoken_id = "ak-1"\ntoken_secret = "as-1"\nactive = true\n' > "$MODAL_CONFIG_PATH"`);
+    expect(await modalToken((d) => shown.push(d), [program])).toEqual({ id: "ak-1", secret: "as-1" });
+    expect(shown).toEqual([{ url, code: "ABCD-1234" }]);
+    expect(existsSync(readFileSync(join(dir, "where"), "utf8").trim())).toBe(false);
+    says("exit 1");
+    expect(await modalToken(() => {}, [program])).toBeNull();
   });
 
   it("passes on the code Codex prints, and says whether it was entered", async () => {

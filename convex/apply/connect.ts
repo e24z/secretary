@@ -74,6 +74,17 @@ function github(r: Setup) {
     <p>${REPO ? "" : "2. "}<button>Make the app</button><br><small>Press Create GitHub App, then Install. Choose <b>Only select repositories</b>, and pick ${REPO ? `<b>${esc(REPO)}</b>` : "<b>secretary</b>"}.</small></p></form>`;
 }
 
+function modal(r: Setup) {
+  const said = r.notes.MODAL ? JSON.parse(r.notes.MODAL) as { url: string; code?: string } : null;
+  if (said) return `<p>${out(said.url, "Connect Modal", true)}</p>${said.code ? `<p>If it asks for a code:</p><p class=code>${esc(said.code)}</p>` : ""}
+    <p><small>Approve it there. It is for your own copy of Secretary. If the page then says it can't reach your computer, that is fine. This page moves on by itself.</small></p>`;
+  if (r.has.includes("MODAL")) return "<p>Getting a link. This can take a minute.</p>";
+  return `<p>Runs the browsers that read and fill forms. Modal gives you $30 of use free every month. With the limit below, Secretary stays inside that and costs you nothing here.</p>
+    <p>1. ${out("https://modal.com/signup", "Open Modal", true)}<br><small>Sign in with GitHub. It needs a card on file, even though it's free. If it wants an actual payment to sign up, stop and ask your agent.</small></p>
+    <p>2. ${out("https://modal.com/settings/usage", "Set the limit", true)}<br><small>Set the <b>Workspace budget</b> to <b>$30</b>. Without it, Modal charges your card for anything past the free $30. With it, Secretary stops until next month instead.</small></p>
+    <form method=post action="/connect"><p>3. <button name=do value=modal>My limit is $30</button></p></form>`;
+}
+
 function chatgpt(r: Setup) {
   const said = r.notes.CHATGPT ? JSON.parse(r.notes.CHATGPT) as { url: string; code: string } : null;
   if (said) return `<p>${out(said.url, "Open ChatGPT", true)}</p><p>Sign in there, and enter this code:</p><p class=code>${esc(said.code)}</p>
@@ -88,10 +99,10 @@ function chatgpt(r: Setup) {
 const version = (r: Setup) => JSON.stringify([r.wants, r.has, r.notes, r.request ?? ""]);
 
 async function setUp(ctx: ActionCtx, r: Setup, wrong: string[] = []) {
-  const title: Record<string, string> = { GITHUB: "GitHub", CHATGPT: "ChatGPT", ...Object.fromEntries(Object.entries(KEYS).map(([k, x]) => [k, x.title])) };
+  const title: Record<string, string> = { GITHUB: "GitHub", MODAL: "Modal", CHATGPT: "ChatGPT", ...Object.fromEntries(Object.entries(KEYS).map(([k, x]) => [k, x.title])) };
   const steps = r.wants.map((w) => {
-    const note = w !== "CHATGPT" && r.notes[w] ? `<p class=no>${esc(r.notes[w])}</p>` : "";
-    const body = w === "GITHUB" ? github(r) : w === "CHATGPT" ? chatgpt(r) : r.has.includes(w) ? "<p>Saving.</p>" : `<form method=post action="/connect"><p><label>${KEYS[w].how()}
+    const note = w !== "CHATGPT" && w !== "MODAL" && r.notes[w] ? `<p class=no>${esc(r.notes[w])}</p>` : "";
+    const body = w === "GITHUB" ? github(r) : w === "CHATGPT" ? chatgpt(r) : w === "MODAL" ? modal(r) : r.has.includes(w) ? "<p>Saving.</p>" : `<form method=post action="/connect"><p><label>${KEYS[w].how()}
       <input type=password name=${w} autocomplete=off></label>${wrong.includes(w) ? "<br><span class=no>That key doesn't work. Copy the whole of it.</span><br>" : ""}<button name=do value=save>Save</button></p></form>`;
     return `<section class=box><h3>${title[w]}</h3>${note}${body}</section>`;
   }).join("");
@@ -135,6 +146,7 @@ export async function post(ctx: ActionCtx, req: Request): Promise<Response> {
   if (!r) return show(ENDED, 404);
   const values: Record<string, string> = {}, wrong: string[] = [];
   if (f.get("do") === "code") values.CHATGPT = "asked";
+  if (f.get("do") === "modal") values.MODAL = "asked"; // they say the limit is set: nothing of theirs runs before
   for (const k of r.wants.filter((w) => KEYS[w])) {
     const value = (f.get(k) ?? "").trim();
     if (!value) continue;

@@ -1,17 +1,21 @@
 // Sets a new copy up with what only its owner can give, which they do on one page of their own copy (convex/apply/connect.ts):
 //
-//   npm run setup -- GITHUB E2B_API_KEY CHATGPT    prints the page's link to send them, then waits, and does this machine's part of each. With an API
-//                                                  key for the model, INFERENCE_API_KEY in place of CHATGPT
-//   npm run setup                                  goes on waiting for the same page, if that was cut short
-//   ... setup.ts credential get                    git asks this for a token when it pushes to their copy
+//   npm run setup -- GITHUB MODAL CHATGPT    prints the page's link to send them, then waits, and does this machine's part of each. With an API
+//                                            key for the model, INFERENCE_API_KEY in place of CHATGPT; for E2B, E2B_API_KEY in place of MODAL
+//   npm run setup                            goes on waiting for the same page, if that was cut short
+//   ... setup.ts credential get              git asks this for a token when it pushes to their copy
 //
 //   GITHUB     finds the repository they installed their app on, puts this code there if it is new, and has git use the app from then on
+//   MODAL      gets this copy a token for their Modal account, by a link they approve, and has it run its boxes there
 //   CHATGPT    has Codex on this machine sign in by a code they enter (src/plan.ts)
 //   the rest   are keys
 //
 // It never prints a key. They end up in the deployment's settings, which whoever runs this can read, as with any set by hand.
 import { execFileSync, spawn } from "node:child_process";
 import { createPrivateKey } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { SignJWT } from "jose";
@@ -83,6 +87,38 @@ export const signIn = (show: (d: { url: string; code: string }) => void, extra: 
   codex.on("error", () => ok(false)).on("close", (exit) => { if (exit && !shown) console.error(stripVTControlCharacters(printed).slice(-500)); ok(exit === 0); });
 });
 
+// ---- Modal ----
+
+/** The address, and the code if there is one, in what `modal token new` prints. */
+export function modalLink(printed: string) {
+  const text = stripVTControlCharacters(printed), url = /https:\/\/\S+(?=\s)/.exec(text)?.[0], code = /Enter this code:\s*(\S+)\s/.exec(text)?.[1];
+  return url ? { url, ...(code ? { code } : {}) } : null;
+}
+/** Get a token for their account, by Modal's own program, which would keep it on this machine: it is given a file that is then deleted. Null if they didn't approve. */
+export const modalToken = (show: (d: { url: string; code?: string }) => void, command = ["uvx", "--from", "modal==1.5.0", "modal"]) => new Promise<{ id: string; secret: string } | null>((ok) => {
+  const dir = mkdtempSync(join(tmpdir(), "modal-")), file = join(dir, "modal.toml");
+  const own = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("MODAL_TOKEN_")));
+  const modal = spawn(command[0], [...command.slice(1), "token", "new"], { stdio: ["ignore", "pipe", "pipe"], // COLUMNS: it breaks lines, the address too; BROWSER: none on this machine
+    env: { ...own, MODAL_CONFIG_PATH: file, MODAL_PROFILE: "secretary", COLUMNS: "1000", NO_COLOR: "1", BROWSER: "true" } });
+  let printed = "", shown = false, waiting: NodeJS.Timeout | undefined;
+  const say = () => { const l = shown ? null : modalLink(printed); if (l) { shown = true; show(l); } };
+  const read = (d: Buffer) => { printed += d; clearTimeout(waiting); if (!shown) waiting = setTimeout(say, 1000); }; // the code comes after the address
+  modal.stdout.on("data", read); modal.stderr.on("data", read);
+  const end = setTimeout(() => modal.kill(), 20 * 60_000);
+  const finish = (exit: number | null) => {
+    clearTimeout(end); clearTimeout(waiting);
+    let token = null;
+    try {
+      const kept = exit === 0 ? readFileSync(file, "utf8") : "", value = (k: string) => new RegExp(`^${k}\\s*=\\s*"([^"]+)"`, "m").exec(kept)?.[1], id = value("token_id"), secret = value("token_secret");
+      if (id && secret) token = { id, secret };
+    } catch { /* it kept none */ }
+    rmSync(dir, { recursive: true, force: true });
+    if (!token && !shown) console.error(stripVTControlCharacters(printed).slice(-500));
+    ok(token);
+  };
+  modal.on("error", () => finish(1)).on("close", finish);
+});
+
 // ---- All of it ----
 
 const convex = (args: string[], input = "") => execFileSync("npx", ["convex", ...args], { cwd: root, encoding: "utf8", input, stdio: ["pipe", "pipe", "inherit"] });
@@ -96,16 +132,16 @@ async function credential() {
 }
 
 async function main() {
-  const wants = process.argv.slice(2), needsCodex = "Codex is not on this machine: npm install -g @openai/codex";
-  const codex = () => { try { execFileSync("codex", ["--version"], { stdio: "ignore" }); return true; } catch { return false; } };
-  if (wants.includes("CHATGPT") && !codex()) { console.error(needsCodex); process.exitCode = 1; return; }
+  const wants = process.argv.slice(2), has = (program: string) => { try { execFileSync(program, ["--version"], { stdio: "ignore" }); return true; } catch { return false; } };
+  for (const [what, program, how] of [["CHATGPT", "codex", "npm install -g @openai/codex"], ["MODAL", "uv", "https://docs.astral.sh/uv/getting-started/installation/"]])
+    if (wants.includes(what) && !has(program)) { console.error(`${program} is not on this machine: ${how}`); process.exitCode = 1; return; }
   if (wants.length) console.log(`Send them this link. The page ends an hour after the last thing they do there:\n\n${run("shared/setup:open", { wants })}\n`);
-  let last = "", signing = false, left: string[] | undefined;
+  let last = "", signing = false, approving = false, left: string[] | undefined;
   const note = (text: string) => { if (text !== last) console.log(text); last = text; };
   for (;;) {
     const now: { wants: string[]; got: Record<string, string> } | null = run("shared/setup:entered");
     if (!(left = now ? now.wants : left)?.length) { if (left) { console.log("Everything is in. Now connect their agent: see AGENTS.md."); return; } }
-    if (!now) { console.log(left ? `The page ended without ${left.join(", ")}. Open another for those.` : "There is no setup page open. Name what is still needed, such as: npm run setup -- GITHUB E2B_API_KEY CHATGPT"); process.exitCode = 1; return; }
+    if (!now) { console.log(left ? `The page ended without ${left.join(", ")}. Open another for those.` : "There is no setup page open. Name what is still needed, such as: npm run setup -- GITHUB MODAL CHATGPT"); process.exitCode = 1; return; }
     for (const [what, value] of Object.entries(now.got)) try {
       const done = () => { run("shared/setup:moved", { what }); left = left!.filter((w) => w !== what); note(`${what} is done.`); };
       if (what === "GITHUB") {
@@ -124,10 +160,21 @@ async function main() {
           signing = false;
           if (!ok) { run("shared/setup:say", { what, again: true }); note("The code ended, or was refused. They can get another on the page."); }
         });
-      } else { set(what, value); done(); }
+      } else if (what === "MODAL") {
+        if (approving) continue;
+        approving = true;
+        void modalToken((d) => { run("shared/setup:say", { what, note: JSON.stringify(d) }); note("They have a link to approve in Modal."); }).then((token) => {
+          if (!token) throw new Error("the link ended, or was refused. They can get another on the page.");
+          const names = convex(["env", "list", "--names-only"]).split(/\s+/), moves = !names.includes("BOXES") || get("BOXES") !== "modal";
+          // An image is where it was built, so one on E2B is of no use now. Nothing starts until there is one on Modal.
+          if (moves && names.includes("SECRETARY_IMAGE")) convex(["env", "remove", "SECRETARY_IMAGE"]);
+          set("MODAL_TOKEN_ID", token.id); set("MODAL_TOKEN_SECRET", token.secret); set("BOXES", "modal");
+          done();
+        }).catch((e) => { note(`MODAL: ${e.message}`); run("shared/setup:say", { what, again: true }); }).finally(() => { approving = false; });
+      } else { set(what, value); if (what === "E2B_API_KEY") set("BOXES", "e2b"); done(); }
     } catch (e) { // tried again, but for a sign-in, which they start
       note(`${what}: ${(e as Error).message}`);
-      if (what === "CHATGPT") run("shared/setup:say", { what, again: true });
+      if (what === "CHATGPT" || what === "MODAL") run("shared/setup:say", { what, again: true });
     }
     await new Promise((ok) => setTimeout(ok, 4000));
   }

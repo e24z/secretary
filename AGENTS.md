@@ -44,7 +44,7 @@ Follow this when a person asks you to set Secretary up. Do what you can yourself
 each step is for. Ask them only for what only they can do: approve a sign-in, make an account, allow spending. They may have nothing but a phone, so give them
 links, and never a command to run.
 
-**What they do.** They need a GitHub account and a ChatGPT plan (Plus or Pro), and nothing else: they sign in to Convex and E2B with GitHub. They open two links from you:
+**What they do.** They need a GitHub account, a ChatGPT plan (Plus or Pro) and a card, and nothing else: they sign in to Convex and Modal with GitHub, and Modal needs a card on file, which it doesn't charge as set up here. They open two links from you:
 Convex's, then a page of their own copy that holds the rest and ends with letting you in, for which some agents have to send a third. Don't send them to other sites one by one. Ask them to stay
 around until they have pressed Allow, which comes as soon as the rest is in.
 
@@ -57,16 +57,16 @@ be true, and its commands are one way there: if one doesn't suit your machine, o
 submit their applications themselves. Their keys and data stay theirs.
 Once set up, Secretary runs in the cloud and needs the machine for only one thing: a Codex login, if they use their ChatGPT plan that way (below). So that has to be somewhere that lasts.
 
-Before starting, tell them what they need, that E2B's free plan comes with $100 of credit, once, and stops when it is used up unless they add a card, that E2B asks some new accounts for a one-time $5 (step 2), and what using their ChatGPT plan
+Before starting, tell them what they need, that Modal gives $30 of use free every month and that Secretary stops until the next month when it is used up, as long as they set the limit in step 2, and what using their ChatGPT plan
 means (the first paragraph of "Using a ChatGPT plan"). Get a yes. If they have no plan, or would rather not use it, an API key works too: see "Paying by use" below.
-The machine needs Node 22.19 or later, git, and Codex (`npm install -g @openai/codex`).
+The machine needs Node 22.19 or later, git, [uv](https://docs.astral.sh/uv/getting-started/installation/), which runs Modal's own program, and Codex (`npm install -g @openai/codex`).
 
 **An earlier attempt** may have got part of the way. Look before you make anything: if `.env.local` in the checkout names a deployment, or their Convex account has a `secretary` project, go on with
 that one. Never make a second, and never replace an `MCP_KEY` that is set. Ask the page only for what is missing.
 
 1. **Convex**, first, because their page is on it. `npx convex login --no-open --login-flow poll --device-name secretary` prints an address: they open it on any device, choose GitHub to
    sign in, and approve. Then create the project and push the backend. If it asks for a team, `npx convex login status` lists theirs, for `--team`. If there are several, ask which. It has to be a cloud
-   deployment, or one with a public address, for the sandboxes on E2B to reach it.
+   deployment, or one with a public address, for the sandboxes to reach it.
    ```bash
    npm install
    npx convex dev --once --configure new --project secretary --dev-deployment cloud
@@ -76,13 +76,14 @@ that one. Never make a second, and never replace an `MCP_KEY` that is set. Ask t
 2. **Their page.** This prints its link, for you to send at once, then does your part of each thing they do there, and exits when everything is in. The words after `--` are the names of
    what the page asks for, typed as they are, not values. If it is cut short, `npm run setup` alone goes on with the same page.
    ```bash
-   npm run setup -- GITHUB E2B_API_KEY CHATGPT
+   npm run setup -- GITHUB MODAL CHATGPT
    ```
    - **GitHub**: they press one button for an empty private repository, and another for a GitHub App of their own, which they install on that repository alone. The program then puts this
      code there, and has git here push to it as the app, so you need no sign-in to GitHub. Not a fork: a fork of a public repository can't be private. Secretary runs
      `workspace/` from its `main`, and writes an issue there for each form it can't handle. The research agent would use the same app, so `RESEARCH` is set to `off`.
-   - **E2B**: they sign in with GitHub, and paste an API key. It is kept in their own Convex deployment's settings. The free Hobby plan is enough, so they should stay on it. [E2B asks some new accounts](https://e2b.dev/pricing) to verify with a
-     one-time $5 card payment. It isn't a subscription: it becomes usage credit there, and isn't refunded. Whether to pay is theirs to decide: never pay it, enter a card or press them to. If they are asked for anything else, have them tell you what the page says before they pay.
+   - **Modal** runs the browsers. They sign in with GitHub and put a card on file, which Modal needs. They set the Workspace budget to $30 in [its settings](https://modal.com/settings/usage), then approve a
+     link, which gives this copy a token of its own, kept in their Convex deployment's settings. Nothing runs on Modal before they say the limit is set, and you can't see whether it is. If Modal asks for an actual
+     payment, have them stop and tell you what the page says. Whether to pay is theirs to decide: never pay, enter a card or press them to.
    - **ChatGPT**: they get a code there for Codex on this machine. When it is done, the command that `npm run plan` describes has run once, and is printed. Keep it going, as in "Using a ChatGPT plan".
    The link opens the same page in any browser until an hour after the last thing done there, so if they lose the page, send it again.
 3. **Connect yourself**, when it says everything is in, and not before, as the question lasts 10 minutes. Start your sign-in to the address `npx convex run apply/mcp:address` prints.
@@ -92,8 +93,8 @@ that one. Never make a second, and never replace an `MCP_KEY` that is set. Ask t
 
    If the page asks for a code, they are in another browser: `npm run connect` prints one to give them. If their agent is not you, see "Connecting to someone's Secretary".
 4. **Commit** any changes, once you have read the diff, and push them to `main`. No keys, and not `.env.local`.
-5. **The image** is what switches Secretary on: nothing starts until its name is set. It is built on E2B from the commit you are on, so do step 4 first. It takes several minutes. Steps 4 and 5 need nothing
-   from them, only E2B and GitHub done, so you can do both while they finish the page. It prints the name to set.
+5. **The image** is what switches Secretary on: nothing starts until its name is set. It is built on Modal from the commit you are on, so do step 4 first. It takes several minutes. Steps 4 and 5 need nothing
+   from them, only Modal and GitHub done, so you can do both while they finish the page. It prints the name to set.
    ```bash
    npm run image
    npx convex env set SECRETARY_IMAGE secretary:<commit>
@@ -105,6 +106,14 @@ that one. Never make a second, and never replace an `MCP_KEY` that is set. Ask t
 
 **Paying by use**, in place of a ChatGPT plan: any endpoint with OpenAI's Responses API. Set `INFERENCE_BASE_URL` (OpenAI's is `https://api.openai.com/v1`), and name `INFERENCE_API_KEY` in place of
 `CHATGPT` in step 2. Suggest they set a budget there. They can change between the two later.
+
+**E2B instead of Modal**: name `E2B_API_KEY` in place of `MODAL` in step 2. It gives $100 of credit, once, and [asks some new accounts](https://e2b.dev/pricing) for a one-time $5 before anything works, which is why
+it isn't the usual way. `BOXES` says which one a copy uses. Without it, it is E2B, so a copy from before the choice goes on as it was.
+
+**Moving a copy from E2B to Modal**, also one whose setup stopped at E2B. Everything else in it stays.
+1. Get this code into the checkout: `git remote -v` says which remote is `github.com/e24z/secretary`. Fetch and merge it, then `npm install` and `npx convex dev --once`.
+2. `npm run setup -- MODAL`, with whatever else was still missing, such as `CHATGPT`. It prints a new link for them. This also removes the name of an image on E2B, so nothing starts until the next step.
+3. Commit, push to their `main`, and build the image, as in steps 4 and 5 above.
 
 **With the GitHub CLI** signed in as them, they need no app: `git remote rename origin upstream`, then `gh repo create secretary --private --source=. --remote=origin --push`, and `npx convex env set REPO <owner/name>`.
 They then make a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for that repository alone, with Contents: read, Issues: read and write, Pull requests: read and write, and set
@@ -157,7 +166,7 @@ once the app below is there and `RESEARCH` isn't `off`. It acts on GitHub as an 
 and its issues, comments, pull requests and merges carry the app's name.
 
 When they turn it on, tell them that fixes can be slow, and why, in words like these: "Secretary shares your ChatGPT plan with you, so for fixing itself it only uses what you're not using.
-If you've used ChatGPT a lot this week, it slows down or waits. Your applications always go first. Want it faster? Tell me." If they pay by use, it is `RESEARCH_DAY_USD` that holds it back.
+If you've used ChatGPT a lot this week, it slows down or waits. Your applications always go first. Want it faster? Tell me." If they pay by use, it is `RESEARCH_DAY_USD` that holds it back. On Modal it also stops when it has used half of the free month.
 
 If they made the app during setup, do step 2, then `npx convex env remove RESEARCH`, and it is on. If not:
 
@@ -208,6 +217,8 @@ Set with `npx convex env set`.
 | `RESEARCH` | `off` keeps the research agent off, though its app is there |
 | `INFERENCE_PLAN` | `chatgpt` if `INFERENCE_BASE_URL` leads to a ChatGPT plan: see "Using a ChatGPT plan" |
 | `RUN_CONCURRENCY` | Surveys and fills at once (8; E2B's free plan allows 10 sandboxes, research sessions and open reviews included) |
+| `BOXES` | `modal` or `e2b`: where the sandboxes run. Set by the setup page |
+| `RESEARCH_MONTH_BOX_USD` | The most research may spend on sandboxes in 31 days, in dollars (15 on Modal, so that half of its free $30 stays for applications; no limit on E2B) |
 | `SESSION_USD`, `SESSION_MIN` | The most one session may spend ($5) and last (50 minutes; a sandbox lasts 60) |
 | `RESEARCH_DAY_USD` | The most research, test fills included, may spend in any 24 hours, in dollars (10). Their agent can say how much is left: `get_spending` |
 

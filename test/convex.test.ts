@@ -12,12 +12,26 @@ import { systemOf } from "../convex/shared/forms";
 import { start as startSession } from "../convex/improve/research";
 import { examForms } from "../convex/improve/evaluations";
 import { nameOf } from "../convex/shared/lib";
+import { Secret } from "modal";
 
 /** E2B, as far as boxes.ts goes: the boxes it was asked for. */
 const e2b = vi.hoisted(() => ({ made: [] as any[] }));
 vi.mock("e2b", () => ({ Sandbox: {
   create: async (_image: string, o: any) => { e2b.made.push(o); return { files: { write: async () => {} }, commands: { run: async (_c: string, r: any) => { if (r.envs) o.envs = r.envs; return { disconnect: async () => {} }; } }, getHost: () => "live.test", kill: async () => {} }; },
   list: ({ query }: any) => ({ nextItems: async () => e2b.made.flatMap((o, i) => o.metadata.box === query.metadata.box ? [{ sandboxId: String(i), metadata: o.metadata }] : []) }),
+} }));
+
+/** Modal, likewise. Its rules for what a box may reach are the library's own, which refuse what Modal would. */
+const modal = vi.hoisted(() => ({ made: [] as any[], secrets: [] as any[] }));
+vi.mock("modal", async (real) => ({ ...await real<typeof import("modal")>(), ModalClient: class {
+  profile = {}; cpClient = { secretGetOrCreate: async (o: any) => { modal.secrets.push(o); } };
+  apps = { fromName: async () => ({ appId: "app" }) }; images = { fromName: async (name: string) => ({ name }) };
+  secrets = { fromName: async (name: string) => new Secret(`id-${name}`, name) };
+  sandboxes = {
+    create: async (_app: unknown, image: any, o: any) => { o.outboundPolicy._validate(); const box = { ...o, image: image.name, running: true }; modal.made.push(box);
+      return { filesystem: { writeBytes: async () => {} }, exec: async () => ({ wait: async () => 0, stderr: { readText: async () => "" } }), tunnels: async () => ({ 6080: { url: "https://live.modal.test" } }), terminate: async () => { box.running = false; } }; },
+    list: async function* ({ tags }: any) { for (const b of modal.made) if (b.running && b.tags.box === tags.box) yield { terminate: async () => { b.running = false; } }; },
+  };
 } }));
 
 const modules = import.meta.glob("../convex/**/*.*s");
@@ -1157,6 +1171,58 @@ describe("a ChatGPT plan", () => {
     expect(e2b.made).toMatchObject([{ network: { rules: { "paid.example": [{ transform: { headers: { authorization: "Bearer sk-paid" } } }] } }, envs: { RELAY: "", INFERENCE_BASE_URL: "https://paid.example/v1" } }]);
     expect(JSON.stringify(e2b.made[0].envs)).not.toContain("sk-paid");
     expect(await t.action(api.shared.boxes.model, { box: e2b.made[0].metadata.box })).toBeNull(); // no key is handed out
+  });
+
+  it("can run its boxes on Modal, which hold as little, and reach as little, as on E2B", async () => {
+    const { t } = await setup();
+    vi.stubEnv("GITHUB_TOKEN", "x"); vi.stubEnv("SECRETARY_IMAGE", "secretary:test"); vi.stubEnv("CONVEX_CLOUD_URL", "https://cloud.test"); vi.stubEnv("BOXES", "modal");
+    vi.stubEnv("INFERENCE_BASE_URL", "https://paid.example/v1"); vi.stubEnv("INFERENCE_API_KEY", "sk-paid");
+    vi.stubGlobal("fetch", async (url: string) => String(url).includes("/tarball/") ? new Response("tar") : Response.json({ seen: [{ url: "https://cdn.example.net/a.js" }] }));
+    e2b.made.length = modal.made.length = modal.secrets.length = 0;
+    const formId = await form(t, "https://jobs.example.com/acme/1");
+    const start = async (applicant: boolean) => { const id = await t.mutation(internal.improve.lab.trial, { version: "v2", kind: "survey", formId });
+      await t.run((ctx) => ctx.db.patch(id, { secret: "s" })); await t.action(internal.shared.boxes.run, { id, secret: "s", version: "v2", applicant }); return { box: modal.made.at(-1), run: (await t.run((ctx) => ctx.db.get(id)))! }; };
+    const routes = (box: any) => box.outboundPolicy._routes.map((r: any) => ({ ...r._match, block: r._block }));
+
+    // Paid by use: the key is added outside, and is in nothing the box is given.
+    const { box: open } = await start(false);
+    expect(open).toMatchObject({ image: "secretary:test", encryptedPorts: [], timeoutMs: 3_600_000, env: { RELAY: "", BOX: open.tags.box, VNC_PASSWORD: "" } });
+    expect(JSON.stringify([open.env, open.command])).not.toContain("sk-paid");
+    expect(modal.secrets[0].envDict).toEqual({ HEADER_0: "Bearer sk-paid" });
+    expect(routes(open)).toMatchObject([{ domains: ["paid.example"], headerReplacements: [{ headers: { authorization: "$HEADER_0" } }] }, { block: false }]);
+    expect(await t.action(api.shared.boxes.model, { box: open.tags.box })).toBeNull(); // no key is handed out
+
+    // An applicant's fill reaches only what it needs, and has a live view.
+    const { box: fill, run } = await start(true);
+    expect(routes(fill)).toMatchObject([{ domains: ["paid.example"] }, { domains: ["cloud.test", "example.com", "*.example.com"] }, { block: true }]);
+    expect([fill.encryptedPorts, run.liveUrl]).toEqual([[6080], `https://live.modal.test/vnc.html?autoconnect=1&resize=scale&password=${fill.env.VNC_PASSWORD}`]);
+
+    // A ChatGPT plan: through the relay, with nothing decrypted, and only for a box that runs.
+    await t.mutation(internal.shared.codex.use, {});
+    await t.mutation(internal.shared.quota.saveLogin, { access: "codex-1", account: "acc", until: Date.now() + 3_600_000 });
+    const { box: plan } = await start(true);
+    expect(plan.outboundPolicy._allowTlsDecryption).toBe(false);
+    expect(routes(plan)[0]).toMatchObject({ domains: ["chatgpt.com"] });
+    expect(plan.env.RELAY).toMatch(/^[0-9a-f]{32}$/);
+    expect(JSON.stringify([plan.env, plan.command])).not.toContain("codex-1");
+    expect(await t.action(api.shared.boxes.model, { box: plan.tags.box })).toMatchObject({ headers: { authorization: "Bearer codex-1" } });
+    await t.action(api.shared.boxes.close, { box: plan.tags.box });
+    expect([plan.running, fill.running]).toEqual([false, true]);
+    expect(await t.action(api.shared.boxes.model, { box: plan.tags.box })).toBeNull();
+    expect(e2b.made).toEqual([]);
+  });
+
+  it("leaves half of Modal's free month for applying, and counts nothing by the month on E2B", async () => {
+    const { t } = await setup(), said = () => t.query(internal.shared.costs.spending, {}), day = 86_400_000;
+    const box = (usd: number, trigger: "research" | "asked") => t.run((ctx) => ctx.db.insert("costs", { trigger, what: "box", usd }));
+    await box(8, "research"); await box(20, "asked");
+    vi.setSystemTime(Date.now() + 2 * day);
+    await box(6.5, "research");
+    expect((await said()).research.leftUsd).toBe(3.5);
+    vi.stubEnv("BOXES", "modal");
+    expect(await said()).toMatchObject({ research: { leftUsd: 0.5 }, sandboxes: { on: "Modal", researchLeftUsd: 0.5 } });
+    vi.setSystemTime(Date.now() + 30 * day);
+    expect((await said()).sandboxes!.researchLeftUsd).toBe(8.5); // the first is over a month ago
   });
 
   it("takes a login with its own key alone", async () => {
