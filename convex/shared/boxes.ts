@@ -4,7 +4,9 @@
 // All that is added is workspace/ at the version it runs, from GitHub. When its program ends, the box asks to be closed (`close`).
 //
 // What a box may reach is E2B's to enforce, and this is the whole of it:
-//   the model    E2B adds the key to each request on its way out, so no key is in it;
+//   the model    with an API key, E2B adds it to each request on its way out, so it is not in the box. A ChatGPT plan's token opens
+//                more than the model, and ends while boxes run, so there a small program of root's asks for it (`model`) and passes on
+//                model calls alone (src/relay.ts). The researcher's code, which is another user, can use the model and not see the token;
 //   a survey, a fill with invented data, a research session: any website, as no one's data is there;
 //   an applicant's fill: Secretary's records, the form's own site, and the hosts the form's survey reached. The survey ran
 //                with no one's data, so those are the ones the page needs. This does not stop code sending answers through
@@ -13,23 +15,25 @@
 import { randomBytes } from "node:crypto";
 import { Sandbox } from "e2b";
 import { v } from "convex/values";
-import { action, internalAction } from "./functions";
-import { api } from "../_generated/api";
-import { REPO, researcherName, tarball } from "./repo";
+import { action, internalAction, type ActionCtx } from "./functions";
+import { inference } from "./codex";
+import { probe, type Window } from "./limit";
+import { api, internal } from "../_generated/api";
+import { REPO, researchConfig, researcherName, tarball } from "./repo";
 import { reachable } from "./reach";
 
 const LIFE_MS = 60 * 60_000; // the longest E2B's free plan lets one run; a box that never asks to be closed ends then
 const CERTIFICATES = "/etc/ssl/certs/ca-certificates.crt"; // where E2B puts its own, so that it can add the key
 
 /** Start `program` (src/<program>.ts) in a box. `only`: the domains it may reach; without it, any. `live`: with a live view, whose address is returned. */
-async function start(program: "runner" | "session", version: string, env: Record<string, string>, o: { only?: string[]; live?: boolean } = {}): Promise<string | null> {
-  const model = process.env.INFERENCE_BASE_URL!, host = new URL(model).hostname, vnc = o.live ? randomBytes(6).toString("hex") : "";
+async function start(ctx: ActionCtx, program: "runner" | "session", version: string, env: Record<string, string>, o: { only?: string[]; live?: boolean } = {}): Promise<string | null> {
+  const { base: model, headers, until } = await inference(ctx), host = new URL(model).hostname, vnc = o.live ? randomBytes(6).toString("hex") : "";
   const workspace = await tarball(version), box = randomBytes(16).toString("hex");
   const sb = await Sandbox.create(process.env.SECRETARY_IMAGE!, { // signs in with E2B_API_KEY
     timeoutMs: LIFE_MS, metadata: { box },
     network: {
       allowOut: o.only ? [host, ...o.only] : ["*"], denyOut: ({ allTraffic }) => [allTraffic],
-      rules: { [host]: [{ transform: { headers: { Authorization: `Bearer ${process.env.INFERENCE_API_KEY}` } } }] },
+      ...(until ? {} : { rules: { [host]: [{ transform: { headers } }] } }),
       allowPublicTraffic: !!o.live, exposeLocalhostPorts: false,
     },
   });
@@ -37,7 +41,7 @@ async function start(program: "runner" | "session", version: string, env: Record
     await sb.files.write("/tmp/version.tgz", new Blob([new Uint8Array(workspace)]));
     await sb.commands.run("tar -xzf /tmp/version.tgz -C /app --strip-components=1 --wildcards '*/workspace'", { user: "root" });
     const running = await sb.commands.run("exec bash /app/src/start.sh", { user: "root", background: true, timeoutMs: 0, envs: { ...env, BOX: box, PROGRAM: program,
-      CONVEX_URL: process.env.CONVEX_CLOUD_URL!, INFERENCE_BASE_URL: model, VNC_PASSWORD: vnc,
+      CONVEX_URL: process.env.CONVEX_CLOUD_URL!, INFERENCE_BASE_URL: model, RELAY: until ? randomBytes(16).toString("hex") : "", VNC_PASSWORD: vnc,
       NODE_EXTRA_CA_CERTS: CERTIFICATES, SSL_CERT_FILE: CERTIFICATES, CURL_CA_BUNDLE: CERTIFICATES, REQUESTS_CA_BUNDLE: CERTIFICATES } });
     await running.disconnect(); // it goes on by itself
     return o.live ? `https://${sb.getHost(6080)}/vnc.html?autoconnect=1&resize=scale&password=${vnc}` : null;
@@ -57,6 +61,17 @@ export const close = action({
   },
 });
 
+/** For a box's relay (src/relay.ts): how to call the model on the owner's ChatGPT plan just now. Again `box`, which only it was given. */
+export const model = action({
+  args: { box: v.string() },
+  handler: async (ctx, { box }): Promise<{ base: string; headers: Record<string, string>; until: number } | null> => {
+    if (!/^[0-9a-f]{32}$/.test(box)) return null;
+    if (!(await Sandbox.list({ query: { metadata: { box }, state: ["running"] } }).nextItems()).some((s) => s.metadata.box === box)) return null;
+    const { until, ...how } = await inference(ctx);
+    return until ? { ...how, until } : null;
+  },
+});
+
 /** A claimed run's box. If it cannot start, the run fails, by the core. */
 export const run = internalAction({
   args: { id: v.id("runs"), secret: v.string(), version: v.string(), applicant: v.boolean() },
@@ -68,7 +83,7 @@ export const run = internalAction({
         const seen: { url: string }[] = reach.requests ? (await (await fetch(reach.requests)).json()).seen : [];
         only = [new URL(process.env.CONVEX_CLOUD_URL!).hostname, ...reachable(reach.url, seen.map((r) => r.url))];
       }
-      const liveUrl = await start("runner", version, { RUN_ID: run.id, RUN_SECRET: run.secret }, { only, live: applicant });
+      const liveUrl = await start(ctx, "runner", version, { RUN_ID: run.id, RUN_SECRET: run.secret }, { only, live: applicant });
       if (liveUrl) await ctx.runMutation(api.shared.runs.setLive, { ...run, liveUrl });
     } catch (e) {
       await ctx.runMutation(api.shared.runs.finish, { ...run, coreError: `launch failed: ${e}` });
@@ -81,7 +96,14 @@ export const session = internalAction({
   args: { id: v.id("research"), secret: v.string(), version: v.string() },
   handler: async (ctx, { version, ...session }) => {
     try {
-      await start("session", version, { SESSION_ID: session.id, SESSION_SECRET: session.secret, CORE_URL: `${process.env.CONVEX_SITE_URL}/research`, BOT: await researcherName(),
+      // A session with no model would hold its box until its time ran out, so ask first.
+      const { base, headers } = await inference(ctx);
+      let windows: Window[] | undefined;
+      const limit = await probe(base, (await researchConfig(version)).model, headers, (w) => { windows = w; });
+      if (windows) await ctx.runMutation(internal.shared.quota.save, { at: Date.now(), windows, session: session.id });
+      if (limit) { await ctx.runMutation(internal.improve.research.notStarted, { id: session.id, limit }); return; }
+      await ctx.runMutation(internal.shared.quota.works, {});
+      await start(ctx, "session", version, { SESSION_ID: session.id, SESSION_SECRET: session.secret, CORE_URL: `${process.env.CONVEX_SITE_URL}/research`, BOT: await researcherName(),
         REPO_URL: process.env.REPO_URL ?? `https://github.com/${REPO}.git` });
     } catch (e) {
       await ctx.runMutation(api.improve.research.finish, { ...session, outcome: `launch failed: ${e}` });

@@ -3,14 +3,17 @@
 // It clones the repository, runs the researcher's own program there (workspace/research.ts) as the box's other user, and
 // keeps the session's log, conversation, recording and network requests. The researcher works as any coding agent would:
 // its own clone, git and gh, the box's Chrome, the open internet. It reaches the core over HTTP (convex/improve/researcher.ts).
-// Convex ends the session, at a limit or when the researcher stops; this asks every 30 seconds whether it has.
+// Convex ends the session, at a limit or when the researcher stops; this asks every 30 seconds whether it has. When a model call fails, this
+// asks the model itself whether its account is at a limit, and if so ends the session at once: it could only sit there, and be paid for.
 import { spawnSync } from "node:child_process";
 import { createWriteStream, existsSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
+import { probe } from "../convex/shared/limit";
 import { asAgent } from "./box";
 import { RequestLog } from "./requests";
 import { record, send } from "./record";
@@ -60,6 +63,17 @@ async function main() {
     child = asAgent(join(CLONE, "workspace", "research.ts"), CLONE, { ...git, HOME, CDP_URL: process.env.CDP_URL!, GH_PROMPT_DISABLED: "1",
       PATH: `${BIN}:${process.env.PATH}`, PI_CODING_AGENT_SESSION_DIR: CONVERSATION });
     child.stdout!.pipe(log, { end: false });
+    let asking = false;
+    createInterface({ input: child.stdout! }).on("line", async (line) => {
+      if (asking || ended || !line.includes('"modelError"')) return;
+      asking = true;
+      const limit = await probe(process.env.INFERENCE_BASE_URL!, model);
+      if (limit) {
+        note(`the model's account is at a limit: ${JSON.stringify(limit)}`);
+        try { await convex.mutation(api.improve.research.atLimit, { ...session, limit }); ended = true; child?.kill("SIGTERM"); } catch (e) { note(`at a limit: ${e}`); }
+      }
+      asking = false;
+    });
     child.stderr!.pipe(log, { end: false });
     const code = await new Promise<number | null>((ok) => child!.on("close", ok));
     outcome = code === 0 ? "research.ts ended" : `research.ts exited with ${code}`;

@@ -57,7 +57,7 @@ export const application = defineMachine(schema, {
       description: "A browser is filling the form. Its answers can't change.",
       on: {
         FILLED: { to: "review", effect: "openReview", description: "The form is filled, and not submitted." },
-        FILL_FAILED: { to: "ready", description: "The fill broke; research looks into it." },
+        FILL_FAILED: { to: "ready", description: "The fill broke, and research looks into it; or it needed the model, whose account is at a limit." },
       },
     },
     review: {

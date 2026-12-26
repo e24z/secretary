@@ -4,6 +4,8 @@
 //   Applying               forms, observations, applications, runs
 //   Getting better         incidents, research, evaluations, testPackets, base, thread, reports
 //   What it all cost       costs
+//   The model's account    codex, quota, pause
+//   Setting up             setup, codes
 //
 // Convex adds _id and _creationTime to every row. v.optional means a row may be without it; v.id("runs") points at a row of runs.
 import { defineSchema, defineTable } from "convex/server";
@@ -39,6 +41,9 @@ export const side = v.union(v.literal("current"), v.literal("candidate"));
 /** What a run does: read a form's questions, or fill them in. */
 const runKind = v.union(v.literal("survey"), v.literal("fill"));
 
+/** What is used of each window of a ChatGPT plan (shared/limit.ts). */
+const windows = v.array(v.object({ used: v.number(), minutes: v.number(), resetsAt: v.number() }));
+
 const files = v.array(v.object({ name: v.string(), storageId: v.id("_storage") }));
 
 export default defineSchema({
@@ -52,6 +57,8 @@ export default defineSchema({
       // false: use their own CV as it is. Unset until they choose.
       tailor: v.optional(v.boolean()),
       agents: v.optional(v.number()), // how many research sessions may run at once; 0 for none (shared/costs.ts)
+      keep: v.optional(v.number()), // of a ChatGPT plan's 5-hour window, how many points in reserve research leaves them (shared/quota.ts)
+      keepWeek: v.optional(v.number()), // the same for its week; below 0, how far ahead of an even pace research may run
     })),
   }),
 
@@ -140,6 +147,8 @@ export default defineSchema({
     why: v.optional(why), // what set it off: where its cost goes
     retry: v.optional(v.boolean()), // the core's one retry of an applicant's survey after the core itself failed
 
+    waits: v.optional(v.boolean()), // it needed the model, whose account was at a limit: queued again until that is over, or, an applicant's fill, ended
+
     // Only when it tests Secretary. A test packet with neither a trial nor an evaluation is a test fill (improve/testfill.ts).
     trial: v.optional(v.boolean()), // the researcher ran it once, to look: kept and visible, never scored
     testPacketId: v.optional(v.id("testPackets")),
@@ -199,6 +208,8 @@ export default defineSchema({
     version: v.optional(v.string()),
     model: v.optional(v.string()),
     reasoning: v.optional(v.string()),
+    // On a ChatGPT plan that says: what was used as it started, and what it took, in points (shared/quota.ts).
+    quota: v.optional(v.object({ from: windows, took: v.optional(v.array(v.object({ minutes: v.number(), points: v.number() }))) })),
     // Sessions before 22 December have none of these:
     secret: v.optional(v.string()),
     limitUsd: v.optional(v.number()),
@@ -272,8 +283,50 @@ export default defineSchema({
     input: v.optional(v.number()),
     cached: v.optional(v.number()),
     output: v.optional(v.number()),
+    plan: v.optional(v.boolean()), // paid by a ChatGPT plan: usd is the list price, which nobody paid
     // A box:
     seconds: v.optional(v.number()),
   })
     .index("by_run", ["runId"]),
+
+  // ---- The model's account ----
+
+  // The Codex login in use, as the machine it was made on last sent it (shared/codex.ts). One row, there once they choose it.
+  codex: defineTable({
+    access: v.optional(v.string()),
+    account: v.optional(v.string()),
+    until: v.optional(v.number()), // when it ends
+    told: v.optional(v.boolean()), // that it ended
+  }),
+
+  // What is used of a ChatGPT plan, as the model last said (shared/quota.ts). One row.
+  quota: defineTable({
+    at: v.number(),
+    looked: v.optional(v.number()), // when it was last asked
+    windows,
+  }),
+
+  // There while the model's account is at a limit (shared/quota.ts). One row.
+  pause: defineTable({
+    why: v.string(),
+    until: v.number(), // when to look again
+    tries: v.number(),
+  }),
+
+  // ---- Setting up ----
+
+  // What a new copy still needs from its owner, while they are giving it (shared/setup.ts). One row.
+  setup: defineTable({
+    links: v.array(v.string()), // the hashes of what opens the page
+    until: v.number(),
+    wants: v.array(v.string()),
+    done: v.array(v.string()),
+    notes: v.record(v.string(), v.string()), // what the page says of one, such as ChatGPT's code
+    request: v.optional(v.string()), // the agent waiting for a yes
+    got: v.record(v.string(), v.string()), // only until src/setup.ts has put them where they belong
+    state: v.string(), // for GitHub to give back
+  }),
+
+  // One-time codes that let one agent in, in place of MCP_KEY (apply/signin.ts).
+  codes: defineTable({ hash: v.string(), until: v.number() }),
 });

@@ -13,6 +13,13 @@ import { start as startSession } from "../convex/improve/research";
 import { examForms } from "../convex/improve/evaluations";
 import { nameOf } from "../convex/shared/lib";
 
+/** E2B, as far as boxes.ts goes: the boxes it was asked for. */
+const e2b = vi.hoisted(() => ({ made: [] as any[] }));
+vi.mock("e2b", () => ({ Sandbox: {
+  create: async (_image: string, o: any) => { e2b.made.push(o); return { files: { write: async () => {} }, commands: { run: async (_c: string, r: any) => { if (r.envs) o.envs = r.envs; return { disconnect: async () => {} }; } }, getHost: () => "live.test", kill: async () => {} }; },
+  list: ({ query }: any) => ({ nextItems: async () => e2b.made.flatMap((o, i) => o.metadata.box === query.metadata.box ? [{ sandboxId: String(i), metadata: o.metadata }] : []) }),
+} }));
+
 const modules = import.meta.glob("../convex/**/*.*s");
 const result = (pass: 0 | 1, matched: number) => ({ pass, matched, outsideEdits: 0, brokenReaders: 0, unpreparedRequired: 0, unobservedControls: 0, statuses: {} });
 type T = ReturnType<typeof convexTest>;
@@ -116,7 +123,7 @@ describe("applicant flow", () => {
     expect(ready).toMatchObject({ stage: "ready", missing: [] });
     expect(ready.notes?.[0]).toMatch(/the applicant's own CV.*make this role's CV/u);
     // An applicant who chose their own CV as it is hears no such note.
-    expect(await t.query(internal.apply.applicant.settings, {})).toEqual({ tailor: null, agents: null, github: false });
+    expect(await t.query(internal.apply.applicant.settings, {})).toEqual({ tailor: null, agents: null, keep: null, keepWeek: null, github: false });
     await t.mutation(internal.apply.applicant.saveSettings, { tailor: false });
     expect((await t.mutation(internal.apply.applicant.savePacket, { id: app.id, answers: {}, documents: { cv: documentId } })).notes).toBeUndefined();
     expect((await t.mutation(internal.apply.applicant.startFill, { id: app.id })).stage).toBe("filling");
@@ -639,6 +646,34 @@ describe("research sessions", () => {
     expect(await t.run((ctx) => ctx.db.get(s.id))).toMatchObject({ status: "ended", outcome: "spending limit ($5.00) reached", costUsd: 5.01 });
   });
 
+  it("pause when the model's account is at a limit, without costing their incident a rest, and look again by themselves", async () => {
+    vi.useFakeTimers(); // so that what is scheduled never runs
+    try {
+      const { t, busy } = await incidents();
+      vi.stubEnv("SECRETARY_IMAGE", "secretary:test"); vi.stubEnv("RESEARCHER_APP_KEY", "key");
+      const tidy = async () => { await t.mutation(internal.improve.research.tidy, {}); return t.run(async (ctx) => (await ctx.db.query("research").collect()).filter((s) => s.status === "running")); };
+      const over = () => t.run(async (ctx) => { await ctx.db.patch((await ctx.db.query("pause").first())!._id, { until: Date.now() - 1 }); });
+      const s = await startOn(t, busy.id);
+      await t.mutation(api.improve.research.atLimit, { ...s, limit: { kind: "usage", resetsAt: Date.now() + 3_600_000 } }); // its box saw it
+      expect(await t.run((ctx) => ctx.db.get(busy.id))).toMatchObject({ sessions: 0 });
+      expect((await t.query(internal.improve.research.board, {}))[0]).toMatchObject({ id: busy.id, free: true });
+      expect(await tidy()).toEqual([]);
+      expect((await t.query(internal.improve.research.repairs, {})).agents.startByThemselves).toMatch(/^not now: the model's account has reached its usage limit/);
+      await over();
+      const looks = await tidy();
+      expect(looks).toHaveLength(1); // one goes first
+      await t.mutation(internal.improve.research.notStarted, { id: looks[0]._id, limit: { kind: "usage" } }); // still
+      expect(await t.run((ctx) => ctx.db.get(looks[0]._id))).toBeNull();
+      expect(await tidy()).toEqual([]);
+      const wait = await t.run(async (ctx) => (await ctx.db.query("pause").first())!);
+      expect([wait.tries, Math.round((wait.until - Date.now()) / 60_000)]).toEqual([2, 30]); // no end was given: longer each time
+      await over();
+      expect(await tidy()).toHaveLength(1);
+      await t.mutation(internal.shared.quota.works, {});
+      expect(await tidy()).toHaveLength(2);
+    } finally { vi.useRealTimers(); vi.unstubAllEnvs(); }
+  });
+
   it("stay within the day's limit, with their runs, while applicants' own runs go on", async () => {
     const { t, busy } = await incidents();
     const cost = (usd: number, trigger: "research" | "asked") => t.run((ctx) => ctx.db.insert("costs", { trigger, what: "model", usd }));
@@ -1050,6 +1085,211 @@ describe("the queue", () => {
       await t.mutation(internal.shared.runs.expire, {});
       expect(await status()).toEqual(["done", "queued", "running"]);
     } finally { vi.useRealTimers(); vi.unstubAllEnvs(); }
+  });
+});
+
+describe("a ChatGPT plan", () => {
+  beforeEach(() => { vi.useFakeTimers(); }); // so that what is scheduled never runs
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+
+  it("is what a box's model calls use, through its relay and with no token in what it is given, and a session starts none while it is at its limit", async () => {
+    const { t } = await setup();
+    let limited = true;
+    vi.stubEnv("PLAN_KEY", "k");
+    const post = (login: object) => t.fetch("/plan", { method: "POST", body: JSON.stringify({ login }), headers: { authorization: "Bearer k" } }).then((r) => r.status);
+    const login = { access: "codex-1", account: "acc", until: Date.now() + 3_600_000 };
+    expect(await post(login)).toBe(200);
+    expect(await t.run((ctx) => ctx.db.query("codex").collect())).toEqual([]); // not asked for, so not kept
+    await t.mutation(internal.shared.codex.use, {});
+    vi.stubEnv("GITHUB_TOKEN", "x"); vi.stubEnv("SECRETARY_IMAGE", "secretary:test"); vi.stubEnv("CONVEX_CLOUD_URL", "https://cloud.test");
+    vi.stubEnv("INFERENCE_BASE_URL", "https://paid.example/v1"); vi.stubEnv("INFERENCE_API_KEY", "sk-paid");
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, o: any = {}) => {
+      if (String(url).includes("/contents/")) return Response.json({ content: btoa(JSON.stringify({ research: { model: "gpt-a", reasoning: "high" } })) });
+      if (String(url).endsWith("/responses")) { asked.push(`${url} ${o.headers.authorization}`); return limited ? Response.json({ error: { code: "subscription_sharing_usage_limit_exceeded" } }, { status: 429 }) : new Response('data: {"type":"response.completed"}\n\n'); }
+      return String(url).includes("/tarball/") ? new Response("tar") : Response.json({ slug: "bot" });
+    });
+    const session = async () => {
+      const id = await anySession(t);
+      await t.run((ctx) => ctx.db.patch(id, { secret: "s" }));
+      await t.action(internal.shared.boxes.session, { id, secret: "s", version: "v1" });
+      return t.run((ctx) => ctx.db.get(id));
+    };
+    const survey = async () => { await t.action(internal.shared.boxes.run, { id: await t.mutation(internal.improve.lab.trial, { version: "v2", kind: "survey", formId: await form(t, "https://jobs.example.com/acme/1") }), secret: "s", version: "v2", applicant: false }); return e2b.made.at(-1); };
+    const model = (box: string) => t.action(api.shared.boxes.model, { box });
+    e2b.made.length = 0;
+    await survey().catch(() => {}); // it has not arrived, and nothing else is paid instead
+    expect(e2b.made).toEqual([]);
+    expect(await post(login)).toBe(200);
+    expect(await session()).toBeNull();
+    expect(e2b.made).toEqual([]);
+    expect(asked.splice(0)).toEqual(["https://chatgpt.com/backend-api/codex/responses Bearer codex-1"]);
+    limited = false;
+    const made = await survey();
+    expect(made.network).toMatchObject({ allowOut: ["*"] });
+    expect(made.envs.RELAY).toMatch(/^[0-9a-f]{32}$/);
+    expect(JSON.stringify(made)).not.toContain("codex-1");
+    expect(await model(made.metadata.box)).toEqual({ base: "https://chatgpt.com/backend-api/codex", headers: { authorization: "Bearer codex-1", "chatgpt-account-id": "acc", originator: "secretary" }, until: login.until });
+    expect(await model("0".repeat(32))).toBeNull(); // no such box
+    await session(); // the model answers again, so the pause ends
+    expect(asked).toHaveLength(1);
+
+    // Once it ends, research waits, and the owner is told once.
+    const now = async () => (await t.query(internal.shared.costs.spending, {})).research.agentsAllowedNow;
+    expect(await now()).toBe(1);
+    vi.setSystemTime(login.until);
+    for (let i = 0; i < 2; i++) await t.mutation(internal.shared.codex.tidy, {});
+    expect(await now()).toBe(0);
+    expect(await t.run(async (ctx) => (await ctx.db.query("reports").collect()).map((r) => r.text))).toEqual([expect.stringMatching(/no fresh Codex login/)]);
+    await post({ ...login, until: Date.now() + 3_600_000 });
+    expect(await now()).toBe(1);
+    expect(await t.mutation(internal.shared.codex.disconnect, {})).toMatch(/no longer uses/);
+    expect(await t.run((ctx) => ctx.db.query("codex").collect())).toEqual([]);
+  });
+
+  it("is not in a box paid for with an API key, which E2B adds on the way out", async () => {
+    const { t } = await setup();
+    vi.stubEnv("GITHUB_TOKEN", "x"); vi.stubEnv("SECRETARY_IMAGE", "secretary:test"); vi.stubEnv("CONVEX_CLOUD_URL", "https://cloud.test");
+    vi.stubEnv("INFERENCE_BASE_URL", "https://paid.example/v1"); vi.stubEnv("INFERENCE_API_KEY", "sk-paid");
+    vi.stubGlobal("fetch", async () => new Response("tar"));
+    e2b.made.length = 0;
+    await t.action(internal.shared.boxes.run, { id: await t.mutation(internal.improve.lab.trial, { version: "v2", kind: "survey", formId: await form(t, "https://jobs.example.com/acme/1") }), secret: "s", version: "v2", applicant: false });
+    expect(e2b.made).toMatchObject([{ network: { rules: { "paid.example": [{ transform: { headers: { authorization: "Bearer sk-paid" } } }] } }, envs: { RELAY: "", INFERENCE_BASE_URL: "https://paid.example/v1" } }]);
+    expect(JSON.stringify(e2b.made[0].envs)).not.toContain("sk-paid");
+    expect(await t.action(api.shared.boxes.model, { box: e2b.made[0].metadata.box })).toBeNull(); // no key is handed out
+  });
+
+  it("takes a login with its own key alone", async () => {
+    const { t } = await setup(), login = { access: "a", account: "acc", until: Date.now() + 9_000_000 };
+    await t.mutation(internal.shared.codex.use, {});
+    const post = (body: object, key = "k") => t.fetch("/plan", { method: "POST", body: JSON.stringify(body), headers: { authorization: `Bearer ${key}` } }).then((r) => r.status);
+    expect(await post({ login }, "undefined")).toBe(401); // no key is set
+    vi.stubEnv("PLAN_KEY", "k");
+    expect(await post({ login }, "other")).toBe(401);
+    expect(await post({})).toBe(400);
+    expect(await post({ login: { ...login, until: "soon" } })).toBe(400);
+    expect(await t.run((ctx) => ctx.db.query("codex").first())).not.toHaveProperty("access");
+    expect(await post({ login })).toBe(200);
+    expect(await t.run((ctx) => ctx.db.query("codex").first())).toMatchObject(login);
+  });
+
+  it("counts no dollars for its model calls, only for boxes", async () => {
+    const { t } = await setup();
+    const own = () => t.mutation(internal.shared.costs.own, { model: "gpt-6.2-sol", input: 1_000_000, cached: 0, output: 0 });
+    const left = async () => (await t.query(internal.shared.costs.spending, {})).research.leftUsd;
+    await own();
+    const before = await left();
+    expect(before).toBeLessThan(10);
+    vi.stubEnv("INFERENCE_PLAN", "chatgpt"); // an endpoint in front of a plan
+    await own();
+    expect(await left()).toBe(before);
+    const said = await t.query(internal.shared.costs.spending, {});
+    expect(said).toMatchObject({ chatgptPlan: expect.stringMatching(/no reading/), research: { agentsAllowedNow: 1 } });
+  });
+
+  it("holds test fills and evaluations while it has nothing to spare, not a researcher's trial or the applicant's own", async () => {
+    const { t } = await setup(), formId = await form(t, "https://jobs.example.com/acme/1");
+    vi.stubEnv("INFERENCE_PLAN", "chatgpt"); vi.stubEnv("SECRETARY_IMAGE", "secretary:test");
+    await t.mutation(internal.shared.quota.save, { at: Date.now(), windows: [{ used: 35, minutes: 300, resetsAt: Date.now() + 9_000_000 }] }); // 15% in reserve, all of it kept
+    const run = { status: "queued" as const, version: "v1", secret: "s", holdout: false, formId, files: [] };
+    const ids = await t.run((ctx) => Promise.all([ctx.db.insert("runs", { ...run, kind: "survey", why: "asked" }), ctx.db.insert("runs", { ...run, kind: "survey", trial: true }), ctx.db.insert("runs", { ...run, kind: "fill" })]));
+    await t.mutation(internal.shared.runs.launch, {});
+    expect(await t.run((ctx) => Promise.all(ids.map(async (id) => (await ctx.db.get(id))!.status)))).toEqual(["running", "running", "queued"]);
+  });
+
+  it("asks what is used before it starts anything of its own on a Codex login, and then goes by the answer", async () => {
+    const { t } = await setup(), formId = await form(t, "https://jobs.example.com/acme/1");
+    vi.stubEnv("SECRETARY_IMAGE", "secretary:test");
+    let asked = 0, used = 90;
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (!String(url).startsWith("https://chatgpt.com/")) return Response.json({ content: btoa(JSON.stringify({ research: { model: "m", reasoning: "low" } })) });
+      asked++;
+      return new Response("", { headers: { "x-codex-primary-used-percent": String(used), "x-codex-primary-window-minutes": "300", "x-codex-primary-reset-at": String(Math.floor(Date.now() / 1000) + 9000) } });
+    });
+    await t.mutation(internal.shared.codex.use, {});
+    await t.mutation(internal.shared.quota.saveLogin, { access: "a", account: "acc", until: Date.now() + 86_400_000 });
+    const id = await t.run((ctx) => ctx.db.insert("runs", { status: "queued", version: "v1", secret: "s", holdout: false, formId, files: [], kind: "fill" }));
+    const next = async () => { await t.mutation(internal.shared.runs.launch, {}); const { status } = (await t.run((ctx) => ctx.db.get(id)))!; return status; };
+    const heard = () => t.action(internal.shared.quota.look, { version: "v1" });
+    expect(await next()).toBe("queued"); // it asks first
+    expect(await t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((f) => f.name.includes("quota")).length)).toBe(1);
+    await heard();
+    expect(await next()).toBe("queued"); // 90% used halfway through
+    expect((await t.query(internal.shared.costs.spending, {})).chatgptPlan).toMatchObject({ recent: true, windows: [{ hours: 5, usedPercent: 90, inReservePercent: -40 }] });
+    used = 10; const before = asked;
+    await heard();
+    expect(asked).toBe(before + 1);
+    expect(await next()).toBe("running");
+  });
+
+  it("goes by the applicant's own share, a window that has not begun, and what sessions took", async () => {
+    const { t } = await setup(), H = 3_600_000, t0 = Date.now();
+    vi.stubEnv("INFERENCE_PLAN", "chatgpt");
+    const save = (used: number, session?: Id<"research">, resetsAt = t0 + 5 * H) => t.mutation(internal.shared.quota.save, { at: Date.now(), windows: [{ used, minutes: 300, resetsAt }], session });
+    const said = () => t.query(internal.shared.costs.spending, {});
+    // Nothing used, so each answer says that all five hours are still to come.
+    await save(0);
+    vi.setSystemTime(t0 + 2 * H);
+    await save(0, undefined, Date.now() + 5 * H);
+    expect(await said()).toMatchObject({ research: { agentsAllowedNow: 2 }, chatgptPlan: { windows: [{ inReservePercent: 40, sparePercent: 20 }] }, pace: { keepPercent: 20 } });
+    await t.mutation(internal.apply.applicant.saveSettings, { keep: 30 });
+    expect(await said()).toMatchObject({ research: { agentsAllowedNow: 1 }, pace: { keepPercent: 30, why: expect.stringMatching(/leaves the applicant 30% in reserve\. 10% is spare.*a guess/) } });
+    expect(await t.mutation(internal.apply.applicant.saveSettings, { keepWeek: -10 })).toMatch(/may run out before the week resets/);
+    expect(await t.mutation(internal.apply.applicant.saveSettings, { keepWeek: 0 })).toBeNull();
+    // Two side by side took 8 points, so 4 each; then one alone took 2, and one that ended at once says nothing.
+    const start = (used: number) => t.run((ctx) => ctx.db.insert("research", { status: "running", heartbeat: 0, costUsd: 0, tokens: { input: 0, cached: 0, output: 0 } })).then(async (id) => { await save(used, id); return id; });
+    const end = async (id: Id<"research">, used: number) => { await t.run((ctx) => ctx.db.patch(id, { status: "ended", endedAt: Date.now() })); await save(used, id); return (await t.run((ctx) => ctx.db.get(id)))!.quota!.took?.[0].points; };
+    const wait = (min: number) => vi.setSystemTime(Date.now() + min * 60_000);
+    const a = await start(0), b = await start(0);
+    wait(20);
+    await t.run((ctx) => ctx.db.patch(b, { status: "ended", endedAt: Date.now() }));
+    expect([await end(a, 8), await end(b, 8)]).toEqual([4, 4]);
+    expect((await said()).pace!.why).toMatch(/about 10%, a guess/);
+    const c = await start(8); wait(20);
+    expect(await end(c, 10)).toBeCloseTo(2, 1);
+    const d = await start(10); wait(1);
+    expect(await end(d, 30)).toBeUndefined();
+    expect((await said()).pace!.why).toMatch(/about 4%, going by the last ones/);
+  });
+
+  it("makes what the applicant asked for wait at the limit, if it needs the model, and go on first after it, with nothing counted as broken", async () => {
+    const { t } = await setup(), url = "https://jobs.example.com/acme/1", formId = await form(t, url);
+    const app = await t.run(async (ctx) => {
+      const runId = await ctx.db.insert("runs", { kind: "survey", status: "done", version: "v1", secret: "s", holdout: false, formId, files: [] });
+      return ctx.db.insert("applications", { url, formId, state: { kind: "ready" }, observationId: await ctx.db.insert("observations", { formId, version: "v1", runId, questions: [] }) });
+    });
+    vi.stubEnv("INFERENCE_PLAN", "chatgpt"); vi.stubEnv("SECRETARY_IMAGE", "secretary:test");
+    const limit = { kind: "usage" as const, resetsAt: Date.now() + 2 * 3_600_000 }, coreError = "the model's account has reached its usage limit";
+    const launch = () => t.mutation(internal.shared.runs.launch, {}), standing = async (id: string) => (await t.query(internal.apply.applicant.listApplications, {})).find((a) => a.id === id)!;
+    const running = () => t.run(async (ctx) => (await ctx.db.query("runs").collect()).filter((r) => r.status === "running"));
+    // A fill goes back to ready, and is not started again before the limit is over.
+    await t.mutation(internal.apply.applicant.startFill, { id: app });
+    await launch();
+    const [fill] = await running();
+    await t.mutation(api.shared.runs.finish, { id: fill._id, secret: fill.secret, coreError, limit });
+    expect(await standing(app)).toMatchObject({ stage: "ready", waitingFor: "secretary", next: expect.stringMatching(/has to wait: the model's account has reached its usage limit. Secretary looks again/) });
+    await expect(t.mutation(internal.apply.applicant.startFill, { id: app })).rejects.toThrow(/cannot be filled yet/);
+    // Another form is still tried, as it may need no model. This one does.
+    const other = await t.mutation(internal.apply.applicant.track, { url: "https://jobs.example.com/acme/other" });
+    await launch();
+    const [survey] = await running();
+    expect(survey.kind).toBe("survey");
+    await t.mutation(api.shared.runs.finish, { id: survey._id, secret: survey.secret, coreError, limit });
+    await launch();
+    expect(await running()).toEqual([]);
+    expect(await standing(other.id)).toMatchObject({ stage: "observing", next: expect.stringMatching(/as soon as it can/) });
+    expect(await t.run(async (ctx) => [await ctx.db.query("incidents").collect(), await ctx.db.query("reports").collect(), (await ctx.db.query("pause").first())!.tries])).toEqual([[], [], 1]);
+    // Somebody looks when it should be over, also with no research agent.
+    const looks = await t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((f) => f.name.includes("quota") && f.name.includes("look")));
+    expect(looks.map((f) => f.scheduledTime)).toEqual([limit.resetsAt + 60_000]);
+    vi.setSystemTime(limit.resetsAt + 60_000);
+    await t.run(async (ctx) => ctx.db.patch((await ctx.db.query("subscriptions").first())!._id, { until: Date.now() + 3_600_000 }));
+    await t.mutation(internal.shared.quota.looked, {});
+    await launch();
+    expect((await running()).map((r) => r._id)).toEqual([survey._id]);
+    expect(await standing(app)).toMatchObject({ waitingFor: "applicant", next: expect.stringMatching(/start_fill/) });
+    expect((await news(t)).map((n) => [n.id, n.what])).toEqual([[app, "waits"], [other.id, "waits"], [app, "goesOn"]]);
+    await t.mutation(internal.apply.applicant.startFill, { id: app });
   });
 });
 

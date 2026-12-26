@@ -93,7 +93,7 @@ agent's attempts. The third passed, and a person merged it, as was the rule then
 - **A fill with a real person's answers has a restricted network.** It can reach the form's own site, the hosts that the form
   used when it was surveyed with nobody's data, and Secretary's records. A host the page itself uses could still receive data.
 - **Everything has a cost attached**: each model call and sandbox is recorded with what set it off. Getting better stops at $10 in any
-  24 hours unless you change it. Ask your agent what Secretary has spent, what is
+  24 hours unless you change it, and pauses when the model's account is at a limit. Ask your agent what Secretary has spent, what is
   left of that, what is being fixed, or to run fewer research agents.
 
 ## Reading the code
@@ -124,23 +124,28 @@ To follow a failure instead: `convex/improve/incidents.ts`, `research.ts`, `eval
 ## Run your own
 
 Each copy works for one person, on their own accounts: your CV and answers stay in your Convex deployment. You need Node 22.19 or later,
-[Convex](https://convex.dev) and [E2B](https://e2b.dev) accounts, a model, and an agent
+a GitHub account, which also signs you in to [Convex](https://convex.dev) and [E2B](https://e2b.dev), a ChatGPT plan (or a key for another model), and an agent
 that can use MCP servers.
 
 **The easiest way is to let a coding agent do it.** Open Claude Code or Codex on your computer and say: "Clone
-github.com/e24z/secretary, read AGENTS.md and set up my own copy." The steps are in [`AGENTS.md`](AGENTS.md), and you can follow them yourself too. You will be asked to sign in,
-make a few accounts and enter their keys. E2B starts you with free credit; the model charges for what you use.
+github.com/e24z/secretary, read AGENTS.md and set up my own copy." The steps are in [`AGENTS.md`](AGENTS.md), and you can follow them yourself too. An agent with a machine of its own can do it too, and your
+part works from a phone: you open Convex's sign-in, then one page of your own copy that holds the rest. E2B starts you with free credit; the model uses your ChatGPT plan, or charges for what you use.
 
 It starts with a repository of your own, because Secretary runs `workspace/` from your `main`, and each form that fails becomes an
 issue there. Keep it private unless you want people to see it working. If it is public, the issue for a form you are applying
 on leaves out the employer. Issue titles, comments, and code to be evaluated are refused if they give its address, but nothing checks
 everything the research agent writes, so a name can still slip through.
 
-The model can be any endpoint that speaks OpenAI's Responses and Chat Completions APIs. The names of the models that read, fill
+The model can be your ChatGPT plan (Plus or Pro), through a Codex login, or any endpoint that speaks OpenAI's Responses API, with a key.
+The names of the models that read, fill
 and research are in `workspace/config.json`.
 
-The research agent is off until you make it a GitHub App of its own on your copy, so that it can open pull requests. It is never given your
+The research agent is off until you turn it on. It opens pull requests through a GitHub App of your own. It is never given your
 answers or files; it works on public forms with invented applicants.
+
+**Why fixes can be slow.** This is about Secretary fixing itself when it can't handle a form, not about your applications, which always go first. Secretary shares your ChatGPT plan with you,
+so for fixing itself it only uses what you're not using. If you've used ChatGPT a lot this week, it slows down or waits. Want it faster? Tell your agent. It can let Secretary use more of
+your plan, and will warn you if that means you might run out before your week resets. If you pay by use instead, there is a daily spending limit, which you can raise.
 
 ### Connect your agent
 
@@ -156,8 +161,8 @@ npx convex run apply/mcp:address
 - **Claude Code**: `claude mcp add --transport http secretary <address>`, then `/mcp` inside it to sign in.
 - **Codex**: `codex mcp add secretary --url <address>`, then `codex mcp login secretary`.
 
-The agent then opens a page of your own Secretary that asks whether to let it in. Paste your key there to prove the copy is yours; this
-copies it on a Mac: `npx convex env get MCP_KEY | pbcopy`. The agent never sees the key. A program that can't sign in can send the key
+The agent then opens a page of your own Secretary that asks whether to let it in. Enter a one-time code there to prove the copy is yours:
+`npm run connect`, in your copy's folder, prints one. Your key works there too. A program that can't sign in can send the key
 as a bearer token.
 
 Your key is a password: whoever has it can read your answers and start fills. Setting a new one disconnects every agent:

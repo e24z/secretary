@@ -8,8 +8,9 @@ Someone who tells you to read this wants to use Secretary through you. They need
 
 Everyone runs their own copy, so ask whether they have one, unless you can see it: a checkout whose `.env.local` names a Convex deployment is one.
 
-- **They have none.** It has to be set up from a computer, once.
-  - If you can run commands there, clone this repository and follow "Setting up someone's own copy". Its last steps connect you.
+- **They have none.** Set one up. It takes a machine that can run commands and keeps its files: yours, if you have one such as a VM, or their computer.
+  - If you can run commands on either, clone this repository and follow "Setting up someone's own copy". They can do all of their part on a phone. Its last
+    steps connect you.
   - If you can't, as in a chat app, say so, and tell them to open a coding agent such as Claude Code or Codex on their computer and say: "Clone
     github.com/e24z/secretary, read AGENTS.md and set up my own copy". They come back to you with the address it gives them.
 - **They have one.** Follow "Connecting to someone's Secretary".
@@ -19,14 +20,15 @@ Everyone runs their own copy, so ask whether they have one, unless you can see i
 1. **Get the address.** It ends in `.convex.site/mcp`. If you can run commands in their copy, `npx convex run apply/mcp:address` prints it. If not, give
    them that command to run there, and ask for what it prints. There is no key in it.
 2. **Connect** to it as a remote MCP server (Streamable HTTP), signing in with OAuth. You can register yourself. If only they can add
-   a server to you, tell them where; `README.md` says for some agents. A page of their Secretary opens, where they paste their key and press
-   Allow. Tell them how to copy it, in their copy's folder on a Mac: `npx convex env get MCP_KEY | pbcopy`. Never ask for the key yourself. If
-   you can't do OAuth, the key also works as a bearer token, but only if they can enter it somewhere the chat doesn't keep.
+   a server to you, tell them where; `README.md` says for some agents. A page of their Secretary opens, which they have to answer themselves: they enter a
+   one-time code and press Allow. `npm run connect` in their copy prints one, which may go through the chat: it lets in one agent, within 15 minutes, and is
+   then worth nothing. If neither you nor the agent that set it up can run that, they can paste their key instead: `npx convex env get MCP_KEY` in their own
+   terminal. Never ask for the key yourself. If you can't do OAuth, the key also works as a bearer token, but only if they can enter it somewhere the chat doesn't keep.
 3. **Check it** with `get_profile`, which changes nothing. Then follow the instructions the server gives you: they say how an application goes.
 4. **Hearing back.** Reading or filling a form takes a few minutes. If you support MCP Events, subscribe to `application.updated`. If not, look with
    `list_applications` every couple of minutes while something is under way, and not otherwise. A filled form stays open for about ten minutes, so tell them at once.
 
-If applications stay at `observing`, their copy may not be switched on yet: that is step 7 of the setup below.
+If applications stay at `observing`, their copy may not be switched on yet: that is step 5 of the setup below.
 
 ## Working on the code
 
@@ -39,61 +41,132 @@ Each file in `convex/` and `src/` starts with what it does.
 ## Setting up someone's own copy
 
 Follow this when a person asks you to set Secretary up. Do what you can yourself, one step at a time, and say in a line what
-each step is for. They sign in, make accounts and enter keys; you never ask for a key in the chat. When a step needs one, give
-them the command to run in their own terminal: `npx convex env set NAME`, with no value, asks for it. `npx convex env list --names-only`
-shows what is already set, so you can pick up where an earlier attempt stopped.
+each step is for. Ask them only for what only they can do: approve a sign-in, make an account, allow spending. They may have nothing but a phone, so give them
+links, and never a command to run.
 
-Before starting, tell them what they need: Node 22.19 or later, the GitHub CLI signed in, and accounts with
-[Convex](https://convex.dev), [E2B](https://e2b.dev) and a model provider. E2B's free plan comes with $100 of credit, once, and stops when
-it is used up unless they add a card. The model costs money as it is used: suggest they set a budget there.
+**What they do.** They need a GitHub account and a ChatGPT plan (Plus or Pro), and nothing else: they sign in to Convex and E2B with GitHub. They open two links from you:
+Convex's, then a page of their own copy that holds the rest and ends with letting you in, for which some agents have to send a third. Don't send them to other sites one by one. Ask them to stay
+around until they have pressed Allow, which comes as soon as the rest is in.
 
-1. **Their own repository, private unless they want it seen.** Secretary runs `workspace/` from its `main`, and writes an issue there
-   for each form it can't handle. Not a fork: a fork of a public repository can't be private.
+**Keys.** Never ask for one in the chat, nor print one: they enter it on that page. `npx convex env list --names-only`
+shows what is already set, so you can pick up where an earlier attempt stopped. You could read the settings back
+through Convex. Don't, except where a program here does it for you.
+
+**The machine is yours**, if it is one of yours. Install, change, move and repair whatever you like on it, this checkout and its scripts included, without asking them. This file says what has to
+be true, and its commands are one way there: if one doesn't suit your machine, or breaks, do it another way. Where that stops: they say yes to every sign-in, to spending, and to letting an agent in, and they
+submit their applications themselves. Their keys and data stay theirs.
+Once set up, Secretary runs in the cloud and needs the machine for only one thing: a Codex login, if they use their ChatGPT plan that way (below). So that has to be somewhere that lasts.
+
+Before starting, tell them what they need, that E2B's free plan comes with $100 of credit, once, and stops when it is used up unless they add a card, and what using their ChatGPT plan
+means (the first paragraph of "Using a ChatGPT plan"). Get a yes. If they have no plan, or would rather not use it, an API key works too: see "Paying by use" below.
+The machine needs Node 22.19 or later, git, and Codex (`npm install -g @openai/codex`).
+
+**An earlier attempt** may have got part of the way. Look before you make anything: if `.env.local` in the checkout names a deployment, or their Convex account has a `secretary` project, go on with
+that one. Never make a second, and never replace an `MCP_KEY` that is set. Ask the page only for what is missing.
+
+1. **Convex**, first, because their page is on it. `npx convex login --no-open --login-flow poll --device-name secretary` prints an address: they open it on any device, choose GitHub to
+   sign in, and approve. Then create the project and push the backend. If it asks for a team, `npx convex login status` lists theirs, for `--team`. If there are several, ask which. It has to be a cloud
+   deployment, or one with a public address, for the sandboxes on E2B to reach it.
    ```bash
-   git remote rename origin upstream
-   gh repo create secretary --private --source=. --remote=origin --push
    npm install
-   ```
-2. **Convex.** They sign in with `npx convex login`. Then create the project and push the backend. If it asks for a team, `npx convex login status` lists theirs, for `--team`.
-   ```bash
    npx convex dev --once --configure new --project secretary --dev-deployment cloud
-   ```
-3. **The key their agent will use.** It only has to be random.
-   ```bash
    openssl rand -hex 32 | tr -d '\n' | npx convex env set MCP_KEY
    ```
-4. **GitHub.** Set `REPO` to their copy, as `owner/name`. They make a
-   [fine-grained token](https://github.com/settings/personal-access-tokens/new) for that repository alone, with Contents: read,
-   Issues: read and write, Pull requests: read and write, and set it as `GITHUB_TOKEN`. If they set up the research agent below, Secretary
-   uses its app for everything on GitHub, and they can remove this token.
-5. **The model.** Any endpoint with OpenAI's Responses and Chat Completions APIs. Set `INFERENCE_BASE_URL` (OpenAI's is
-   `https://api.openai.com/v1`); they set `INFERENCE_API_KEY`. The endpoint must have the models named in
-   `workspace/config.json`. To use others, change them there and push to `main`, and set `TESTDATA_MODEL` too.
-6. **E2B.** They make an API key in [its console](https://console.e2b.dev) and set it as `E2B_API_KEY`.
-7. **The image**, last, because nothing starts until it is set. Commit any changes first. This takes several minutes, and prints the name to set.
+   `MCP_KEY` protects their copy. They never need to see it.
+2. **Their page.** This prints its link, for you to send at once, then does your part of each thing they do there, and exits when everything is in. The words after `--` are the names of
+   what the page asks for, typed as they are, not values. If it is cut short, `npm run setup` alone goes on with the same page.
+   ```bash
+   npm run setup -- GITHUB E2B_API_KEY CHATGPT
+   ```
+   - **GitHub**: they press one button for an empty private repository, and another for a GitHub App of their own, which they install on that repository alone. The program then puts this
+     code there, and has git here push to it as the app, so you need no sign-in to GitHub. Not a fork: a fork of a public repository can't be private. Secretary runs
+     `workspace/` from its `main`, and writes an issue there for each form it can't handle. The research agent would use the same app, so `RESEARCH` is set to `off`.
+   - **E2B**: they sign in with GitHub, and paste an API key. It is kept in their own Convex deployment's settings.
+   - **ChatGPT**: they get a code there for Codex on this machine. When it is done, the command that `npm run plan` describes has run once, and is printed. Keep it going, as in "Using a ChatGPT plan".
+   The link opens the same page in any browser until an hour after the last thing done there, so if they lose the page, send it again.
+3. **Connect yourself**, when it says everything is in, and not before, as the question lasts 10 minutes. Start your sign-in to the address `npx convex run apply/mcp:address` prints.
+   Your question then appears on their page, where they press Allow. The yes is theirs to give, not yours.
+   - If your sign-in gives you a link to send them, send it. It opens that page.
+   - If you see the address your sign-in wants to open, don't open it: `npm run connect -- '<that address>'` puts the question on the page they have open.
+
+   If the page asks for a code, they are in another browser: `npm run connect` prints one to give them. If their agent is not you, see "Connecting to someone's Secretary".
+4. **Commit** any changes, once you have read the diff, and push them to `main`. No keys, and not `.env.local`.
+5. **The image** is what switches Secretary on: nothing starts until its name is set. It is built on E2B from the commit you are on, so do step 4 first. It takes several minutes. Steps 4 and 5 need nothing
+   from them, only E2B and GitHub done, so you can do both while they finish the page. It prints the name to set.
    ```bash
    npm run image
    npx convex env set SECRETARY_IMAGE secretary:<commit>
    ```
-8. **Connect their agent.** `npx convex run apply/mcp:address` prints the address to give it. "Connect your agent" in `README.md` says where each
-   agent takes it. It opens a page that asks them for the key from step 3, which they copy with `npx convex env get MCP_KEY` in their own
-   terminal. Never run that yourself.
-9. **Check it.** Within a couple of minutes `npx convex run improve/lab:ownerStatus` shows a commit as `base`, not `null`. Then, in their own agent, they
-   ask it to track one real job on Greenhouse or Ashby. The form should be read within a few minutes. If not, look at
-   `npx convex logs` and `npx convex run shared/costs:report`.
+6. **Check it.** Within a couple of minutes `npx convex run improve/lab:ownerStatus` shows a commit as `base`, not `null`. Then track one real job on Greenhouse or Ashby
+   that they choose. The form should be read within a few minutes. If not, look at `npx convex logs` and `npx convex run shared/costs:report`.
+
+**The models** are named in `workspace/config.json`, and whoever pays must have them. To use others, change them there and push to `main`, and set `TESTDATA_MODEL` too.
+
+**Paying by use**, in place of a ChatGPT plan: any endpoint with OpenAI's Responses API. Set `INFERENCE_BASE_URL` (OpenAI's is `https://api.openai.com/v1`), and name `INFERENCE_API_KEY` in place of
+`CHATGPT` in step 2. Suggest they set a budget there. They can change between the two later.
+
+**With the GitHub CLI** signed in as them, they need no app: `git remote rename origin upstream`, then `gh repo create secretary --private --source=. --remote=origin --push`, and `npx convex env set REPO <owner/name>`.
+They then make a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for that repository alone, with Contents: read, Issues: read and write, Pull requests: read and write, and set
+it as `GITHUB_TOKEN` in their own terminal. Leave `GITHUB` out of step 2.
+
+## Using a ChatGPT plan
+
+For a person whose model calls should use their ChatGPT plan. First tell them what it means, and get a yes: Secretary's model calls come out of the same quota as
+their own ChatGPT and Codex use, also in the background, for their applications and for research if that is on. It never turns to an API key by itself when
+the plan runs out.
+
+One approval covers the model and what is left of the plan. Codex stays signed in on a machine that is on most of the time, yours or theirs, and that machine sends their Convex
+the present access token, which lasted 10 days when we tried, and never the one that renews it. The calls go to the service Codex itself uses. OpenAI doesn't document
+that way for other apps; say so if they ask. With no machine that stays on, use an API key instead.
+
+The setup page does steps 1 and 2. By hand, or for a copy that is already set up:
+
+1. **Codex** (`npm install -g @openai/codex`). If `codex login status` shows no ChatGPT sign-in, they turn on device code login in ChatGPT's security settings, you run
+   `codex login --device-auth`, and they open the link on any device and enter the code. Never copy `auth.json` to another machine or let another program renew it: that signs both out.
+2. **`npm run plan`** makes a key that can only send this, keeps it in `~/.config/secretary/plan.json`, and prints a command. Run it once, and see that it says `Sent`. If you lose the command, run
+   `npm run plan` again: the key is a new one, the command the same.
+3. **Keep it going.** This has to stay true, however you like to do it, and when it isn't, put it right:
+   - Codex on this machine is signed in, and nothing else renews that login.
+   - The command runs at least once an hour, and no model runs for it: it is a small program, not a task for an agent.
+   - Both come back after the machine is restarted or replaced.
+
+   To check, whenever you next use Secretary: `get_spending` shows `chatgptPlan`, and no `codexLogin`. The one thing here that
+   needs the person is a new sign-in, if Codex's has ended.
+
+If the machine stops, nothing changes until the token ends. Then everything waits for a new one, applications too, and Secretary says so in its reports.
+
+**How much of it is used.** One rule, by pace: a plan is in reserve when less of a window is used than has passed of it, and in deficit when more is.
+- What they ask for goes first, and may use all of the plan.
+- Research gets only what is in reserve beyond the 20% it leaves them in the 5-hour window. Halfway through with 20% used, 30% is in reserve and 10% is spare: room for one session.
+  It also needs the week to have in reserve what the session will take, so research doesn't put the week in deficit. What a session takes is measured, after a first guess of 10% of the 5 hours and 2% of the week.
+- They change either by telling their agent: `save_settings`, `keep` for the 5 hours and `keepWeek` for the week. Below 0, `keepWeek` lets research run ahead of the week's pace; tell them first that they may run out before it resets.
+- `get_spending` says in words how it stands and why that many agents may work.
+- At the plan's limit, a form that needs the model waits instead of failing. Reading goes on by itself afterwards. For filling, their agent is told when it can be started, as they have to be there to review it.
+
+The model's answers say what is used, so this needs nothing more.
+
+To stop using the plan: `npx convex run shared/codex:disconnect`. Model calls go back to the API key, if there is one.
+
+If instead `INFERENCE_BASE_URL` is a proxy of theirs in front of a ChatGPT plan, set `INFERENCE_PLAN` to `chatgpt`, so that Secretary counts it as one.
 
 ## The research agent
 
-Leave it off unless they ask for it. It can spend up to `RESEARCH_DAY_USD` ($10 by default) in any 24 hours, and it starts by itself
-once the three settings below are there. It acts on GitHub as an app of their own, never anyone else's,
+Leave it off unless they ask for it. It can spend up to `RESEARCH_DAY_USD` ($10 by default) in any 24 hours, of which a ChatGPT plan's model calls are no part, and it starts by itself
+once the app below is there and `RESEARCH` isn't `off`. It acts on GitHub as an app of their own, never anyone else's,
 and its issues, comments, pull requests and merges carry the app's name.
 
-1. **The app.** They open this link, with a name nobody else has used in both places marked `NAME`, and press Create:
+When they turn it on, tell them that fixes can be slow, and why, in words like these: "Secretary shares your ChatGPT plan with you, so for fixing itself it only uses what you're not using.
+If you've used ChatGPT a lot this week, it slows down or waits. Your applications always go first. Want it faster? Tell me." If they pay by use, it is `RESEARCH_DAY_USD` that holds it back.
+
+If they made the app during setup, do step 2, then `npx convex env remove RESEARCH`, and it is on. If not:
+
+1. **The app.** `npm run setup -- GITHUB` makes it with a button; then do step 2 and remove `RESEARCH`. By hand instead: they open this link, with a name nobody else has used in both places marked `NAME`, and press Create:
    `https://github.com/settings/apps/new?name=NAME&url=https://github.com/NAME&public=false&webhook_active=false&contents=write&pull_requests=write&issues=write&statuses=write`.
    They then generate a private key on its page, which downloads a `.pem` file, and install the app on their copy alone.
 2. **Let it merge only what passed.** The agent merges its own pull requests; this makes GitHub refuse any that is behind `main` or that
    Secretary's evaluation did not pass (`secretary/exam`). The owner is not held to it. GitHub refuses this on a private repository
    without a paid plan. If it does, tell them that nothing but its instructions would then stop the agent changing `main`, and let them decide.
+   This needs the GitHub CLI signed in as them (`gh auth login --web`, whose code they can enter on any device), and from then on so does pushing to `main` yourself:
    ```bash
    gh api repos/OWNER/secretary --method PATCH -F allow_auto_merge=true
    gh api repos/OWNER/secretary/rulesets --method POST --input - <<'JSON'
@@ -107,7 +180,7 @@ and its issues, comments, pull requests and merges carry the app's name.
        "required_status_checks": [{"context": "secretary/exam"}]}}]}
    JSON
    ```
-3. **The settings**, the key last. The app's id is on its page; the installation's is the number that ends the address of the page
+3. **The settings**, if the app was made by hand, the key last. The app's id is on its page; the installation's is the number that ends the address of the page
    they land on after installing it. The key goes in without being shown; then they can delete the file.
    ```bash
    npx convex env set RESEARCHER_APP_ID <id>
@@ -131,6 +204,8 @@ Set with `npx convex env set`.
 | `GITHUB_READ_TOKEN` | Lets their agent read their own projects on GitHub, for CVs: a fine-grained token with Contents and Metadata, read only |
 | `PUBLIC_URL` | A domain of their own that passes `/review`, `/review/ping` and `/upload` on to the deployment |
 | `TESTDATA_MODEL` | The model that invents test applicants |
+| `RESEARCH` | `off` keeps the research agent off, though its app is there |
+| `INFERENCE_PLAN` | `chatgpt` if `INFERENCE_BASE_URL` leads to a ChatGPT plan: see "Using a ChatGPT plan" |
 | `RUN_CONCURRENCY` | Surveys and fills at once (8; E2B's free plan allows 10 sandboxes, research sessions and open reviews included) |
 | `SESSION_USD`, `SESSION_MIN` | The most one session may spend ($5) and last (50 minutes; a sandbox lasts 60) |
 | `RESEARCH_DAY_USD` | The most research, test fills included, may spend in any 24 hours, in dollars (10). Their agent can say how much is left: `get_spending` |

@@ -20,6 +20,7 @@ import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { chromium, type Page } from "playwright-core";
 import { api } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
+import { limitWords, probe, type Limit } from "../convex/shared/limit";
 import { observationProblems, type Packet, type Question } from "../convex/shared/types";
 import { RequestLog } from "./requests";
 import { check, runReaders, type Read } from "./checker";
@@ -84,18 +85,10 @@ async function runResearcherCode(spec: Spec, log: (e: object) => void): Promise<
 /** The model this version uses for a survey or a fill; nothing if its config cannot be read, which is the version's own failure. */
 const modelOf = (kind: Spec["kind"]) => readFile("/app/workspace/config.json", "utf8").then((c) => String(JSON.parse(c)[kind].model)).catch(() => "");
 
-/** Why the model's account will not pay for a call, or null if it will (or if that cannot be told). The runner asks the model
+/** The limit the model's account is at, or null if it will pay for a call (or if that cannot be told). The runner asks the model
  * itself, so a version cannot excuse its own failure. Such a run says nothing about the version: it is the core's failure. */
-export async function modelUnpaid(base: string, model: string): Promise<string | null> {
-  try {
-    const r = await fetch(`${base}/responses`, { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model, input: "hi", max_output_tokens: 16 }), signal: AbortSignal.timeout(20_000) });
-    if (r.status !== 429) return null;
-    const { error } = (await r.json()) as { error?: { type?: string; code?: string } };
-    const why = `${error?.type} ${error?.code}`;
-    if (/usage_limit|model_cooldown/u.test(why)) return "the model's account has reached its usage limit"; // a ChatGPT plan's, behind the endpoint
-    return /spend_limit|insufficient_quota/u.test(why) ? "the model's account has reached its spending limit" : null;
-  } catch { return null; }
+export async function modelUnpaid(base: string, model: string): Promise<Limit | null> {
+  return probe(base, model);
 }
 
 async function main() {
@@ -103,7 +96,7 @@ async function main() {
   await mkdir(WORK, { recursive: true });
   const logFile = createWriteStream(join(WORK, "log.jsonl"));
   const log = (e: object) => logFile.write(JSON.stringify({ at: Date.now(), ...e }) + "\n");
-  const outcome: { error?: string; coreError?: string; observation?: { questions: unknown }; result?: object; handover?: object; closed?: string } = {};
+  const outcome: { error?: string; coreError?: string; limit?: Limit; observation?: { questions: unknown }; result?: object; handover?: object; closed?: string } = {};
   const network = new RequestLog();
   let stopRecording = async () => {};
   let page: Page | undefined;
@@ -125,7 +118,7 @@ async function main() {
     } catch (e) {
       outcome.error = String((e as Error).message ?? e).slice(0, 4000);
       const unpaid = await modelUnpaid(process.env.INFERENCE_BASE_URL!, await modelOf(spec.kind));
-      if (unpaid) { outcome.coreError = unpaid; delete outcome.error; }
+      if (unpaid) { outcome.coreError = limitWords(unpaid); outcome.limit = unpaid; delete outcome.error; }
     }
     if (!outcome.error && !outcome.coreError) {
       if (typeof out?.closed === "string") outcome.closed = out.closed;
