@@ -29,6 +29,8 @@ export async function openWorkableApplication(page: Page): Promise<boolean> {
     await link.click({ timeout: TIMEOUT });
     await page.waitForURL(u => u.origin === url.origin && u.pathname.replace(/\/$/, "") === path, { timeout: TIMEOUT });
   }
+  // This is a client-side navigation; the URL can change before the form is mounted.
+  await page.locator("main form").first().waitFor({ state: "visible", timeout: TIMEOUT });
   return true;
 }
 
@@ -133,8 +135,8 @@ export async function adaptWorkablePhone(page: Page, questions: Question[]): Pro
   return Promise.all(questions.map(async q => {
     if (q.kind !== "text" || q.multiple || q.frame) return q;
     const control = page.locator(q.locator);
-    if (await control.count() !== 1 || await control.and(page.locator(PHONE)).count() !== 1) return q;
-    return workablePhoneQuestion(q);
+    const direct = await control.count().then(async n => n === 1 && await control.and(page.locator(PHONE)).count() === 1).catch(() => false);
+    return direct ? workablePhoneQuestion(q) : q;
   }));
 }
 
@@ -152,7 +154,7 @@ async function fillRegion(section: Locator, region: Region, packet: Record<strin
   if (!await section.locator(ADD).isVisible() || await section.locator(":scope > ul > li").count()) return [];
   const answered = columns.filter(([, col]) => col.length).map(([name]) => `${region}_${name}`);
   if (current) answered.push("experience_current");
-  const missing = new Set<string>();
+  const missing = new Map<string, string>();
   for (let i = 0; i < primary.length; i++) {
     await section.locator(ADD).click({ timeout: TIMEOUT });
     const editor = section.locator(EDITOR);
@@ -162,11 +164,14 @@ async function fillRegion(section: Locator, region: Region, packet: Record<strin
       if (region === "experience" && name === "end_date" && /^present$/i.test(val)) continue;
       const input = editor.locator(fieldSelector(name));
       if (isDate(name)) {
-        if (!MONTH_YEAR.test(val)) { missing.add(`${region}_${name}`); continue; }
+        if (!MONTH_YEAR.test(val)) {
+          missing.set(`${region}_${name}`, "The date picker needs an actual month and year.");
+          continue;
+        }
         // The date widget masks the input and can discard a single fill() on blur.
         await input.pressSequentially(val.replace("/", ""), { timeout: TIMEOUT });
         await input.press("Tab", { timeout: TIMEOUT });
-        if (await input.inputValue({ timeout: TIMEOUT }) !== val) missing.add(`${region}_${name}`);
+        if (await input.inputValue({ timeout: TIMEOUT }) !== val) missing.set(`${region}_${name}`, "The date picker did not retain the supplied date.");
       } else {
         await input.fill(col[i], { timeout: TIMEOUT });
       }
@@ -178,7 +183,7 @@ async function fillRegion(section: Locator, region: Region, packet: Record<strin
     await editor.locator(SAVE).click({ timeout: TIMEOUT });
     await editor.waitFor({ state: "hidden", timeout: TIMEOUT });
   }
-  return answered.map(key => ({ key, ...(missing.has(key) ? { reason: "The date picker needs an actual month and year." } : {}) }));
+  return answered.map(key => ({ key, reason: missing.get(key) }));
 }
 
 /** Apply the Workable-specific widgets; the regular filler still handles the rest of the form. */
@@ -193,7 +198,7 @@ export async function fillWorkableWidgets(page: Page, questions: Question[], pac
   if (await input.isVisible()) for (const q of questions) {
     const phone = packet[q.key];
     if (q.kind !== "text" || q.frame || typeof phone !== "string" || !INTERNATIONAL.test(phone) ||
-        await page.locator(q.locator).and(input).count() !== 1) continue;
+        await page.locator(q.locator).and(input).count().catch(() => 0) !== 1) continue;
     try {
       await input.fill(phone, { timeout: TIMEOUT });
       await input.press("Tab", { timeout: TIMEOUT });
