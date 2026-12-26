@@ -129,7 +129,7 @@ that can use MCP servers.
 
 **The easiest way is to let a coding agent do it.** Open Claude Code or Codex on your computer and say: "Clone
 github.com/e24z/secretary, read AGENTS.md and set up my own copy." The steps are in [`AGENTS.md`](AGENTS.md), and you can follow them yourself too. An agent with a machine of its own can do it too, and your
-part works from a phone: you open Convex's sign-in, then one page of your own copy that holds the rest. E2B starts you with free credit; the model uses your ChatGPT plan, or charges for what you use.
+part works from a phone: you open Convex's sign-in, then one page of your own copy that holds the rest. E2B starts you with free credit, though it asks some new accounts for a one-time $5 first, which becomes credit; the model uses your ChatGPT plan, or charges for what you use.
 
 It starts with a repository of your own, because Secretary runs `workspace/` from your `main`, and each form that fails becomes an
 issue there. Keep it private unless you want people to see it working. If it is public, the issue for a form you are applying

@@ -57,7 +57,7 @@ be true, and its commands are one way there: if one doesn't suit your machine, o
 submit their applications themselves. Their keys and data stay theirs.
 Once set up, Secretary runs in the cloud and needs the machine for only one thing: a Codex login, if they use their ChatGPT plan that way (below). So that has to be somewhere that lasts.
 
-Before starting, tell them what they need, that E2B's free plan comes with $100 of credit, once, and stops when it is used up unless they add a card, and what using their ChatGPT plan
+Before starting, tell them what they need, that E2B's free plan comes with $100 of credit, once, and stops when it is used up unless they add a card, that E2B asks some new accounts for a one-time $5 (step 2), and what using their ChatGPT plan
 means (the first paragraph of "Using a ChatGPT plan"). Get a yes. If they have no plan, or would rather not use it, an API key works too: see "Paying by use" below.
 The machine needs Node 22.19 or later, git, and Codex (`npm install -g @openai/codex`).
 
@@ -81,7 +81,8 @@ that one. Never make a second, and never replace an `MCP_KEY` that is set. Ask t
    - **GitHub**: they press one button for an empty private repository, and another for a GitHub App of their own, which they install on that repository alone. The program then puts this
      code there, and has git here push to it as the app, so you need no sign-in to GitHub. Not a fork: a fork of a public repository can't be private. Secretary runs
      `workspace/` from its `main`, and writes an issue there for each form it can't handle. The research agent would use the same app, so `RESEARCH` is set to `off`.
-   - **E2B**: they sign in with GitHub, and paste an API key. It is kept in their own Convex deployment's settings.
+   - **E2B**: they sign in with GitHub, and paste an API key. It is kept in their own Convex deployment's settings. The free Hobby plan is enough, so they should stay on it. [E2B asks some new accounts](https://e2b.dev/pricing) to verify with a
+     one-time $5 card payment. It isn't a subscription: it becomes usage credit there, and isn't refunded. Whether to pay is theirs to decide: never pay it, enter a card or press them to. If they are asked for anything else, have them tell you what the page says before they pay.
    - **ChatGPT**: they get a code there for Codex on this machine. When it is done, the command that `npm run plan` describes has run once, and is printed. Keep it going, as in "Using a ChatGPT plan".
    The link opens the same page in any browser until an hour after the last thing done there, so if they lose the page, send it again.
 3. **Connect yourself**, when it says everything is in, and not before, as the question lasts 10 minutes. Start your sign-in to the address `npx convex run apply/mcp:address` prints.

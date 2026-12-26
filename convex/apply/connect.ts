@@ -55,7 +55,7 @@ async function question(ctx: ActionCtx, id: string, wrong = false) {
 const out = (url: string, text: string, button = false) => `<a ${button ? "class=b " : ""}href="${esc(url)}" target=_blank rel=noreferrer>${text}</a>`;
 /** The keys, and a way to see that one works. */
 const KEYS: Record<string, { title: string; how: () => string; works: (key: string) => Promise<Response> }> = {
-  E2B_API_KEY: { title: "E2B", how: () => `Runs the browsers that read and fill forms. ${out("https://console.e2b.dev", "Open E2B")}, sign in with GitHub, copy an API key, and paste it here.`,
+  E2B_API_KEY: { title: "E2B", how: () => `Runs the browsers that read and fill forms. ${out("https://console.e2b.dev", "Open E2B")}, sign in with GitHub, copy an API key, and paste it here. The free Hobby plan is enough, so stay on that. E2B asks some new accounts for a one-time $5 card payment, to check they are real. It isn't a subscription, and it becomes credit you can use there, but E2B doesn't refund it. Whether to pay is up to you.`,
     works: (key) => fetch("https://api.e2b.app/v2/sandboxes?limit=1", { headers: { "x-api-key": key } }) },
   INFERENCE_API_KEY: { title: "The model", how: () => `Paid by use. ${process.env.INFERENCE_BASE_URL?.startsWith("https://api.openai.com/") ? `${out("https://platform.openai.com/api-keys", "Make an OpenAI key")}, and set a budget there.` : `A key for ${esc(new URL(process.env.INFERENCE_BASE_URL ?? "https://your-provider").host)}.`}`,
     works: (key) => fetch(`${process.env.INFERENCE_BASE_URL}/models`, { headers: { authorization: `Bearer ${key}` } }) },
