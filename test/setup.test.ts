@@ -110,6 +110,18 @@ describe("the page", () => {
     expect((await visit("/connect", { say: "yes", request: "r2" })).status).toBe(403);
   });
 
+  it("goes on in another browser, as when GitHub or a link opens outside the app they began in", async () => {
+    const { visit, open, forget } = world(), link = await open(["GITHUB"]);
+    vi.stubGlobal("fetch", async () => Response.json(app, { status: 201 }));
+    await visit(link);
+    const state = /settings\/apps\/new\?state=(\w+)/.exec((await visit("/connect")).html)![1];
+    forget();
+    expect((await visit(`/connect/github?code=abc&state=${state}`)).to).toBe("https://github.com/apps/secretary-abc/installations/new");
+    expect((await visit("/connect/installed")).html).toMatch(/Go back to the setup page/);
+    await visit(link); // the same link, again
+    expect((await visit("/connect")).html).toMatch(/Your app is made/);
+  });
+
   it("is the plain question for a copy that is set up, with the key or a code", async () => {
     const { t, visit, agent } = world();
     for (const [id, key] of [["r1", "mcp-key"], ["r2", await t.mutation(internal.apply.signin.code, {})]]) {

@@ -51,16 +51,16 @@ Convex's, then a page of their own copy that holds the rest and ends with lettin
 shows what is already set, so you can pick up where an earlier attempt stopped. You could read the settings back
 through Convex. Don't, except where a program here does it for you.
 
-**Your own machine.** If you set it up on a machine of yours, keep it in order; how is up to you. Put everything under your home folder, not `/tmp`, which can be small or
-emptied. Your browser may not share `127.0.0.1` with the machine your commands run on. Once set up, Secretary runs in the cloud and needs the machine for only
-one thing: a Codex login, if they use their ChatGPT plan that way (below).
+**The machine is yours to look after**, if it is one of yours: install what is missing, choose how things keep running, and repair what breaks, without asking them. This file says what
+must be true and gives commands that get there. Keep everything under your home folder, so that it outlives a restart. Once set up, Secretary runs in the cloud
+and needs the machine for only one thing: a Codex login, if they use their ChatGPT plan that way (below).
 
 Before starting, tell them what they need, that E2B's free plan comes with $100 of credit, once, and stops when it is used up unless they add a card, and what using their ChatGPT plan
 means (the first paragraph of "Using a ChatGPT plan"). Get a yes. If they have no plan, or would rather not use it, an API key works too: see "Paying by use" below.
 The machine needs Node 22.19 or later, git, and Codex (`npm install -g @openai/codex`).
 
 1. **Convex**, first, because their page is on it. `npx convex login --no-open --login-flow poll --device-name secretary` prints an address: they open it on any device, choose GitHub to
-   sign in, and approve. Then create the project and push the backend. If it asks for a team, `npx convex login status` lists theirs, for `--team`. It has to be a cloud
+   sign in, and approve. Then create the project and push the backend. If it asks for a team, `npx convex login status` lists theirs, for `--team`. If there are several, ask which. It has to be a cloud
    deployment, or one with a public address, for the sandboxes on E2B to reach it.
    ```bash
    npm install
@@ -68,20 +68,25 @@ The machine needs Node 22.19 or later, git, and Codex (`npm install -g @openai/c
    openssl rand -hex 32 | tr -d '\n' | npx convex env set MCP_KEY
    ```
    `MCP_KEY` protects their copy. They never need to see it.
-2. **Their page.** This prints its link, and then waits and does your part of each thing they do there. Leave it running, or run `npm run setup` to go on waiting.
+2. **Their page.** This prints its link, for you to send at once, then does your part of each thing they do there, and exits when everything is in. The words after `--` are the names of
+   what the page asks for, typed as they are, not values. Run it in the background where you can read what it prints. If it is cut short, `npm run setup` alone goes on with the same page.
    ```bash
    npm run setup -- GITHUB E2B_API_KEY CHATGPT
    ```
    - **GitHub**: they press one button for an empty private repository, and another for a GitHub App of their own, which they install on that repository alone. The program then puts this
      code there, and has git here push to it as the app, so you need no sign-in to GitHub. Not a fork: a fork of a public repository can't be private. Secretary runs
      `workspace/` from its `main`, and writes an issue there for each form it can't handle. The research agent would use the same app, so `RESEARCH` is set to `off`.
-   - **E2B**: they sign in with GitHub, and paste an API key.
+   - **E2B**: they sign in with GitHub, and paste an API key. It is kept in their own Convex deployment's settings.
    - **ChatGPT**: they get a code there for Codex on this machine. When it is done, the command that `npm run plan` describes has run once, and is printed. Keep it going, as in "With a Codex login".
-3. **Connect yourself**, when it says everything is in. Start your sign-in to the address `npx convex run apply/mcp:address` prints, and don't open what it wants to open:
-   `npm run connect -- '<that address>'` shows your question on their page, where they press Allow. The yes is theirs to give, not yours. The question lasts 10 minutes, so don't start it earlier.
-   If you can't get at that address, or their agent is another one, see "Connecting to someone's Secretary". A one-time code opens the same page.
+   The link opens the same page in any browser until an hour after the last thing done there, so if they lose the page, send it again.
+3. **Connect yourself**, when it says everything is in, and not before, as the question lasts 10 minutes. Start your sign-in to the address `npx convex run apply/mcp:address` prints.
+   Your question then appears on their page, where they press Allow. The yes is theirs to give, not yours.
+   - If your sign-in gives you a link to send them, send it. It opens that page.
+   - If you see the address your sign-in wants to open, don't open it: `npm run connect -- '<that address>'` puts the question on the page they have open.
+
+   If the page asks for a code, they are in another browser: `npm run connect` prints one to give them. If their agent is not you, see "Connecting to someone's Secretary".
 4. **Commit** any changes, and push them to `main`.
-5. **The image**, last, because nothing starts until it is set. This takes several minutes and needs nothing from them, so start it as soon as E2B and GitHub are done. It prints the name to set.
+5. **The image**, last, because nothing starts until it is set. It is built on E2B, takes several minutes and needs nothing from them, so start it as soon as E2B and GitHub are done. It prints the name to set.
    ```bash
    npm run image
    npx convex env set SECRETARY_IMAGE secretary:<commit>
@@ -114,20 +119,22 @@ does the second one; say so if they ask.
 
 The setup page does steps 1 and 3. By hand, or for a copy that is already set up:
 
-1. **Codex**, if it isn't there: `npm install -g @openai/codex`. If `codex login status` shows no ChatGPT sign-in, they turn on device code login in ChatGPT's security settings, you run
+1. **Codex** (`npm install -g @openai/codex`). If `codex login status` shows no ChatGPT sign-in, they turn on device code login in ChatGPT's security settings, you run
    `codex login --device-auth`, and they open the link on any device and enter the code. Never copy `auth.json` to another machine or let another program renew it: that signs both out.
 2. **CodexBar**, worth it only with the research agent on. Without it, research runs one session at a time, and pauses when the limit is hit. With it, research runs one for
    each 10% the 5-hour window has in reserve, and none while the week is in deficit, so that it uses what they would not have. On Linux and Mac, install its
    [command line](https://github.com/steipete/CodexBar/blob/main/docs/cli.md#install), which reads the same Codex login:
    `codexbar usage --provider codex --source oauth` should show the 5-hour and weekly use, or the weekly alone on some plans.
 3. **`npm run plan`** makes a key that can only send these two things, keeps it in `~/.config/secretary/plan.json`, and prints a command. Run it once, and see that it says `Sent`.
-4. **Keep it going.** What has to stay true, by whatever means suit the machine, such as a systemd timer, cron or launchd:
-   - The command runs every 10 minutes. It runs no model, so it must not be a scheduled task of your own, which would run one each time.
-   - It comes back after the machine is restarted or replaced, along with Codex's login.
-   - `get_spending` shows `chatgptPlan`, with a `readAt` under 25 minutes old if CodexBar is there, and no `codexLogin`. Look whenever you next use Secretary, and put right what isn't so.
+4. **Keep it going.** This has to stay true. How is up to you, and so is putting it right when it isn't:
+   - Codex on this machine is signed in, and nothing else renews that login.
+   - The command runs about every 10 minutes, and no model runs for it: it is a small program, not a task for an agent.
+   - Both come back after the machine is restarted or replaced.
 
-If the machine stops, readings grow old first, and research goes back to one session at a time. Once the token ends, everything that needs the model stops, applications too, and Secretary
-says so in its reports.
+   To check, whenever you next use Secretary: `get_spending` shows `chatgptPlan`, with a `readAt` under 25 minutes old if CodexBar is there, and no `codexLogin`. The one thing here that
+   needs the person is a new sign-in, if Codex's has ended.
+
+If readings grow old, research goes back to one session at a time. Once the token ends, everything that needs the model stops, applications too, and Secretary says so in its reports.
 
 ### With Sign in with ChatGPT
 
