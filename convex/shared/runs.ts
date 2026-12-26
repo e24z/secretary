@@ -10,7 +10,7 @@ import { advance } from "../improve/evaluations";
 import { testFilled, tryFilling } from "../improve/testfill";
 import { application } from "../apply/application";
 import { ofRun, researchLeft } from "./costs";
-import { testsNow } from "./quota";
+import { lookFirst, testsNow } from "./quota";
 import { publish } from "../apply/events";
 import type { Packet } from "./types";
 
@@ -24,7 +24,7 @@ export const launch = internalMutation({
     if (!process.env.SECRETARY_IMAGE) return;
     const room = Number(process.env.RUN_CONCURRENCY ?? 8) - (await byStatus(ctx, "running").collect()).length;
     const queued = await byStatus(ctx, "queued").collect(), testing = (r: Doc<"runs">) => !!r.trial || !!r.evaluationId || isTestFill(r);
-    const tests = !queued.some(testing) ? "all" : await researchLeft(ctx) <= 0 ? "none" : await testsNow(ctx);
+    const tests = !queued.some(testing) ? "all" : await researchLeft(ctx) <= 0 || await lookFirst(ctx) ? "none" : await testsNow(ctx);
     const may = (r: Doc<"runs">) => !testing(r) || tests === "all" || (tests === "trials" && !!r.trial);
     for (const r of queued.filter(may).slice(0, Math.max(0, room))) {
       await ctx.db.patch("runs", r._id, { status: "running", claimedAt: Date.now() });

@@ -120,28 +120,27 @@ There are two ways to sign in. Use the first, unless no machine will stay on for
 ### With a Codex login
 
 One approval covers the model and what is left of the plan. Codex stays signed in on a machine that is on most of the time, yours or theirs, and that machine sends their Convex
-the present access token, which lasts days or less, and never the one that renews it. The calls go to the service Codex itself uses. OpenAI doesn't document that way for other apps, as it
+the present access token, which lasted 10 days when we tried, and never the one that renews it. The calls go to the service Codex itself uses. OpenAI doesn't document that way for other apps, as it
 does the second one; say so if they ask.
 
-The setup page does steps 1 and 3. By hand, or for a copy that is already set up:
+The setup page does steps 1 and 2. By hand, or for a copy that is already set up:
 
 1. **Codex** (`npm install -g @openai/codex`). If `codex login status` shows no ChatGPT sign-in, they turn on device code login in ChatGPT's security settings, you run
    `codex login --device-auth`, and they open the link on any device and enter the code. Never copy `auth.json` to another machine or let another program renew it: that signs both out.
-2. **CodexBar**, worth it only with the research agent on. Without it, research runs one session at a time, and pauses when the limit is hit. With it, research runs one for
-   each 10% the 5-hour window has in reserve, and none while the week is in deficit, so that it uses what they would not have. On Linux and Mac, install its
-   [command line](https://github.com/steipete/CodexBar/blob/main/docs/cli.md#install), which reads the same Codex login:
-   `codexbar usage --provider codex --source oauth` should show the 5-hour and weekly use, or the weekly alone on some plans.
-3. **`npm run plan`** makes a key that can only send these two things, keeps it in `~/.config/secretary/plan.json`, and prints a command. Run it once, and see that it says `Sent`. If you lose the command, run
+2. **`npm run plan`** makes a key that can only send this, keeps it in `~/.config/secretary/plan.json`, and prints a command. Run it once, and see that it says `Sent`. If you lose the command, run
    `npm run plan` again: the key is a new one, the command the same.
-4. **Keep it going.** This has to stay true, however you like to do it, and when it isn't, put it right:
+3. **Keep it going.** This has to stay true, however you like to do it, and when it isn't, put it right:
    - Codex on this machine is signed in, and nothing else renews that login.
-   - The command runs about every 10 minutes, and no model runs for it: it is a small program, not a task for an agent.
+   - The command runs at least once an hour, and no model runs for it: it is a small program, not a task for an agent.
    - Both come back after the machine is restarted or replaced.
 
-   To check, whenever you next use Secretary: `get_spending` shows `chatgptPlan`, with a `readAt` under 25 minutes old if CodexBar is there, and no `codexLogin`. The one thing here that
+   To check, whenever you next use Secretary: `get_spending` shows `chatgptPlan`, and no `codexLogin`. The one thing here that
    needs the person is a new sign-in, if Codex's has ended.
 
-If readings grow old, research goes back to one session at a time. Once the token ends, everything that needs the model stops, applications too, and Secretary says so in its reports.
+If the machine stops, nothing changes until the token ends. Then everything that needs the model stops, applications too, and Secretary says so in its reports.
+
+With the research agent on, it runs one session for each 10% the 5-hour window has in reserve, and none while the week is in deficit, so that it uses what they would not have. The model's answers
+say what is used, so this needs nothing more.
 
 ### With Sign in with ChatGPT
 
@@ -153,7 +152,11 @@ OpenAI's documented way for other apps. Their Convex keeps the sign-in and renew
    once, for a few minutes, and only with a secret that stays in their Convex.
 3. It says if the plan lacks a model Secretary uses.
 
-If it ever ends, Secretary says so in its reports; sign in again the same way. CodexBar can still say what is left: do the steps above, with `npm run plan -- --quota-only` in step 3.
+If it ever ends, Secretary says so in its reports; sign in again the same way.
+
+This way doesn't say what is used of the plan, so research runs one session at a time, and pauses when the limit is hit. Worth it only with the research agent on: CodexBar can say it, on a machine
+where Codex is signed in too. Install its [command line](https://github.com/steipete/CodexBar/blob/main/docs/cli.md#install), see that `codexbar usage --provider codex --source oauth` shows the
+use, and run `npm run plan -- --quota-only`. The command that prints has to run about every 10 minutes.
 
 ### Either way
 

@@ -5,8 +5,8 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { limitOf, probe } from "../convex/shared/limit";
-import { reserve, room, type Window } from "../convex/shared/quota";
+import { limitOf, probe, windowsOf, type Window } from "../convex/shared/limit";
+import { reserve, room } from "../convex/shared/quota";
 import { fromAuth, fromEvent, fromUsage } from "../src/plan";
 import { fakeModel } from "./fixtures/model";
 
@@ -68,6 +68,19 @@ describe("a limit of the model's account", () => {
     const fake = await fakeModel(() => ({}));
     expect(await probe(fake.url, "m")).toBeNull();
     fake.server.close();
+  });
+});
+
+describe("what the model says is used of a plan", () => {
+  // As it came with a real answer to a Codex login, on 26 December 2026.
+  const real = { "x-codex-primary-over-secondary-limit-percent": "0", "x-codex-primary-reset-after-seconds": "18000", "x-codex-primary-reset-at": "1798328162", "x-codex-primary-used-percent": "0", "x-codex-primary-window-minutes": "300",
+    "x-codex-secondary-reset-after-seconds": "544209", "x-codex-secondary-reset-at": "1798854371", "x-codex-secondary-used-percent": "1", "x-codex-secondary-window-minutes": "10080" };
+  it("is read from its headers, whichever windows the plan has", () => {
+    const windows = [{ used: 0, minutes: 300, resetsAt: 1_798_328_162_000 }, { used: 1, minutes: 10080, resetsAt: 1_798_854_371_000 }];
+    expect(windowsOf(new Headers(real))).toEqual(windows);
+    expect(windowsOf(new Headers(Object.entries(real).filter(([k]) => !k.includes("primary"))))).toEqual(windows.slice(1));
+    expect(windowsOf(new Headers({ "x-codex-primary-used-percent": "", "x-codex-primary-window-minutes": "300" }))).toEqual([]);
+    expect(windowsOf(new Headers())).toEqual([]);
   });
 });
 

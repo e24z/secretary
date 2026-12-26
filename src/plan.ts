@@ -1,5 +1,6 @@
 // The owner's ChatGPT plan, from the machine Codex is signed in on: a Mac, or Linux such as an agent's own VM. It sends Secretary
-// (convex/shared/quota.ts) the present Codex access token, for model calls, and what CodexBar says is used of the plan, if CodexBar is there.
+// (convex/shared/quota.ts) the present Codex access token, for model calls. Where the model is reached another way, it sends what CodexBar says is used
+// of the plan, which with a Codex login the model says itself.
 //
 //   npm run plan                    set it up: makes a key that can only send these, and prints what to do next
 //   npm run plan -- --quota-only    the same, for readings alone, where the model is reached another way
@@ -84,8 +85,8 @@ export function setUp(login: boolean) {
   writeFileSync(file, JSON.stringify({ url, key, login, env: { PATH: process.env.PATH ?? "", ...(process.env.CODEX_HOME ? { CODEX_HOME: process.env.CODEX_HOME } : {}) } } satisfies Settings), { mode: 0o600 });
   const command = [process.execPath, fileURLToPath(import.meta.url)];
   const hook = { id: "secretary", enabled: true, event: "usage_updated", provider: "codex", executable: command[0], arguments: [command[1], "hook"], timeoutSeconds: 60 };
-  console.log(`Run this now, and keep it running about every 10 minutes, by whatever means suit this machine but a model:\n\n${command.join(" ")} send\n\n` +
-    `Only if CodexBar here is the Mac app without its command line, add this too, to hooks.events in its config, and set hooks.enabled to true:\n\n${JSON.stringify(hook, null, 2)}`);
+  console.log(`Run this now, and keep it running, ${login ? "at least once an hour" : "about every 10 minutes"}, by whatever means suit this machine but a model:\n\n${command.join(" ")} send` + (login ? "" :
+    `\n\nOnly if CodexBar here is the Mac app without its command line, add this too, to hooks.events in its config, and set hooks.enabled to true:\n\n${JSON.stringify(hook, null, 2)}`));
 }
 
 function reading(env: NodeJS.ProcessEnv) {

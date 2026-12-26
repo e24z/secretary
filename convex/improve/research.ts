@@ -12,7 +12,7 @@ import { ofSession, researchLeft, sessionLimit } from "../shared/costs";
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, type MutationCtx, type QueryCtx } from "../shared/functions";
 import { limitWords } from "../shared/limit";
-import { onPlan, pause, paused, sessionsNow } from "../shared/quota";
+import { lookFirst, onPlan, pause, paused, sessionsNow } from "../shared/quota";
 import { researches } from "../shared/repo";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -272,6 +272,10 @@ export const tidy = internalMutation({
     }
     for (const i of await ctx.db.query("incidents").withIndex("by_status", (q) => q.eq("status", "open")).collect())
       if (i.restUntil !== undefined && i.restUntil <= Date.now()) await ctx.db.patch("incidents", i._id, { restUntil: undefined });
-    if (process.env.SECRETARY_IMAGE && researches()) { const max = await sessionsNow(ctx, await sessionLimit(ctx)); while (await start(ctx, max)); }
+    if (!process.env.SECRETARY_IMAGE || !researches()) return;
+    const most = await sessionLimit(ctx), work = most > 0 && ((await running(ctx)).length > 0 || (await researchLeft(ctx) >= WORTHWHILE_USD && (await incidents(ctx)).some((i) => !i.not)));
+    if (work && await lookFirst(ctx)) return;
+    const max = await sessionsNow(ctx, most);
+    while (await start(ctx, max));
   },
 });

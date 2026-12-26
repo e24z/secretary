@@ -1,9 +1,10 @@
 // How many research sessions may run, by how the model is paid for.
 //
 //   An API key       as many as the applicant allows; dollars are the limit (costs.ts).
-//   A ChatGPT plan   only as many as use quota the owner looks set to leave unused. CodexBar, wherever they run it, sends what is used
-//                    of each window (src/plan.ts), and Secretary goes by its "reserve": the share of the window that has passed less the
-//                    share of quota used. Without a recent reading, one session at a time.
+//   A ChatGPT plan   only as many as use quota the owner looks set to leave unused. With a Codex login, the model's own answers say what is
+//                    used of each window, so Secretary asks before it starts anything (`lookFirst`). Otherwise CodexBar can say, wherever they
+//                    run it (src/plan.ts). It goes by what CodexBar calls the "reserve": the share of the window that has passed less the share
+//                    of quota used. Without a recent reading, one session at a time.
 //
 // Either way, once the model's account says it is at a limit, research pauses and nothing is started for it until the limit should be over.
 // What the applicant asked for is never held back here.
@@ -11,19 +12,20 @@ import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import { signedIn } from "./chatgpt";
 import { keep, lapsed, loginArgs } from "./codex";
-import { httpAction, internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./functions";
-import { limitWords, type Limit } from "./limit";
-import { post, report } from "./lib";
+import { inference } from "./chatgpt";
+import { httpAction, internalAction, internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./functions";
+import { limitWords, probe, type Limit, type Window } from "./limit";
+import { currentVersion, post, report } from "./lib";
+import { researchConfig } from "./repo";
 
 /** Whether model calls use a ChatGPT plan: signed in here, or INFERENCE_BASE_URL is an endpoint in front of one (INFERENCE_PLAN=chatgpt). */
 export const onPlan = async (ctx: QueryCtx) => process.env.INFERENCE_PLAN === "chatgpt" || await signedIn(ctx);
 
 // ---- What is used ----
 
-export interface Window { used: number; minutes: number; resetsAt: number } // used: 0 to 100
 export interface Reading { at: number; windows: Window[] }
 
-const FRESH_MS = 25 * 60_000; // one comes every 10 minutes, so this allows for one to be missed
+const LOOK_MS = 10 * 60_000, FRESH_MS = 25 * 60_000; // one comes every 10 minutes while it matters, so this allows for one to be missed
 const DAY = 24 * 60;
 const STEP = 10, LONG_STEP = 2; // reserve for each session, in points: of a window of hours, and of a week if that is all there is. First guesses.
 
@@ -69,6 +71,25 @@ export const save = internalMutation({
     const before = await latest(ctx);
     if (!before) await ctx.db.insert("quota", reading);
     else if (reading.at >= before.at) await ctx.db.patch("quota", before._id, reading);
+  },
+});
+
+/** With a Codex login, ask what is used now, if that was last heard a while ago. True if it was only asked just now: whoever wants to start
+ * something on the plan waits for the next minute. Called only when there is such a thing, as asking uses a little, and can begin a window. */
+export async function lookFirst(ctx: MutationCtx) {
+  const r = await ctx.db.query("codex").first(), since = Date.now() - LOOK_MS, p = await paused(ctx);
+  if (!r || p || await lapsed(ctx) || (r.looked ?? 0) > since || ((await latest(ctx))?.at ?? 0) > since) return false;
+  await ctx.db.patch("codex", r._id, { looked: Date.now() });
+  await ctx.scheduler.runAfter(0, internal.shared.quota.look, { version: await currentVersion(ctx) });
+  return true;
+}
+export const look = internalAction({
+  args: { version: v.string() },
+  handler: async (ctx, { version }): Promise<void> => {
+    const { base, headers } = await inference(ctx);
+    let windows: Window[] | undefined;
+    await probe(base, (await researchConfig(version)).model, headers, (w) => { windows = w; });
+    if (windows) await ctx.runMutation(internal.shared.quota.save, { at: Date.now(), windows });
   },
 });
 
@@ -132,5 +153,5 @@ export async function quotaView(ctx: QueryCtx) {
     ...(await lapsed(ctx) ? { codexLogin: "ended, or not sent yet: nothing can use the model until the machine it is on sends a new one" } : {}),
     ...(await onPlan(ctx) ? { chatgptPlan: r ? { readAt: iso(r.at), recent: now - r.at < FRESH_MS,
       windows: r.windows.map((w) => ({ hours: Math.round(w.minutes / 60), usedPercent: Math.round(w.used), inReservePercent: Math.round(reserve(w, now)), resetsAt: iso(w.resetsAt) })) }
-      : "no reading from CodexBar yet, so one research agent at a time" } : {}) };
+      : "no reading yet of what is used, so one research agent at a time" } : {}) };
 }

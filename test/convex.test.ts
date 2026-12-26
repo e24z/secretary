@@ -1260,6 +1260,31 @@ describe("a ChatGPT plan", () => {
     await t.mutation(internal.shared.runs.launch, {});
     expect(await t.run((ctx) => Promise.all(ids.map(async (id) => (await ctx.db.get(id))!.status)))).toEqual(["running", "running", "queued"]);
   });
+
+  it("asks what is used before it starts anything of its own on a Codex login, and then goes by the answer", async () => {
+    const { t } = await setup(), formId = await form(t, "https://jobs.example.com/acme/1");
+    vi.stubEnv("SECRETARY_IMAGE", "secretary:test");
+    let asked = 0, used = 90;
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (!String(url).startsWith("https://chatgpt.com/")) return Response.json({ content: btoa(JSON.stringify({ research: { model: "m", reasoning: "low" } })) });
+      asked++;
+      return new Response("", { headers: { "x-codex-primary-used-percent": String(used), "x-codex-primary-window-minutes": "300", "x-codex-primary-reset-at": String(Math.floor(Date.now() / 1000) + 9000) } });
+    });
+    await t.mutation(internal.shared.codex.use, {});
+    await t.mutation(internal.shared.quota.saveLogin, { access: "a", account: "acc", until: Date.now() + 86_400_000 });
+    const id = await t.run((ctx) => ctx.db.insert("runs", { status: "queued", version: "v1", secret: "s", holdout: false, formId, files: [], kind: "fill" }));
+    const next = async () => { await t.mutation(internal.shared.runs.launch, {}); const { status } = (await t.run((ctx) => ctx.db.get(id)))!; return status; };
+    const heard = () => t.action(internal.shared.quota.look, { version: "v1" });
+    expect(await next()).toBe("queued"); // it asks first
+    expect(await t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((f) => f.name.includes("quota")).length)).toBe(1);
+    await heard();
+    expect(await next()).toBe("queued"); // 90% used halfway through
+    expect((await t.query(internal.shared.costs.spending, {})).chatgptPlan).toMatchObject({ recent: true, windows: [{ hours: 5, usedPercent: 90, inReservePercent: -40 }] });
+    used = 10; const before = asked;
+    await heard();
+    expect(asked).toBe(before + 1);
+    expect(await next()).toBe("running");
+  });
 });
 
 describe("GitHub and projects", () => {

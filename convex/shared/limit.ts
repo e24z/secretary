@@ -16,12 +16,24 @@ export function limitOf(error: any): Limit | null {
   return /spend_limit|insufficient_quota/u.test(why) ? { kind: "money" } : null;
 }
 
+/** What is used of a ChatGPT plan, 0 to 100, in each of its windows. */
+export interface Window { used: number; minutes: number; resetsAt: number }
+/** Every answer to a Codex login says so in its headers, as of that moment. No other way to the model does. */
+export function windowsOf(headers: Headers): Window[] {
+  return ["primary", "secondary"].flatMap((which) => {
+    const [used, minutes, resetsAt] = ["used-percent", "window-minutes", "reset-at"].map((k) => Number(headers.get(`x-codex-${which}-${k}`) || NaN));
+    return minutes > 0 && resetsAt > 0 && used >= 0 ? [{ used: Math.min(100, used), minutes, resetsAt: resetsAt * 1000 }] : [];
+  });
+}
+
 /** Ask. Null if the account will pay for a call, or if that cannot be told. The request holds only what a ChatGPT plan accepts, and
- * the plan may report its limit after the answer has started. */
-export async function probe(base: string, model: string, headers: Record<string, string> = {}): Promise<Limit | null> {
+ * the plan may report its limit after the answer has started. `heard` is given what is used of the plan, if the answer says. */
+export async function probe(base: string, model: string, headers: Record<string, string> = {}, heard?: (windows: Window[]) => void): Promise<Limit | null> {
   try {
     const r = await fetch(`${base}/responses`, { method: "POST", headers: { "content-type": "application/json", ...headers },
       body: JSON.stringify({ model, input: [{ role: "user", content: "hi" }], store: false, stream: true }), signal: AbortSignal.timeout(20_000) });
+    const windows = windowsOf(r.headers);
+    if (windows.length) heard?.(windows);
     if (r.status === 429) return limitOf(((await r.json()) as { error?: object }).error);
     if (!r.ok) return null;
     for (const line of (await r.text()).split("\n")) {

@@ -1,5 +1,5 @@
-// The model by way of the owner's Codex login: one approval (`codex login --device-auth`) covers model calls and, through CodexBar, what is left of
-// their ChatGPT plan. Codex keeps the login on the machine it was made on, and is the only one to renew it. That machine sends the present access
+// The model by way of the owner's Codex login: one approval (`codex login --device-auth`) covers model calls, whose
+// answers also say what is used of their ChatGPT plan (quota.ts). Codex keeps the login on the machine it was made on, and is the only one to renew it. That machine sends the present access
 // token here (src/plan.ts, quota.ts), never the one that renews it, so if the machine stops, this copy stops using the plan when the token ends.
 //
 // The calls go to the service Codex itself uses, as pi's own "openai-codex" provider does. OpenAI's documented way for other apps is

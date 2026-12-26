@@ -17,7 +17,7 @@ import { Sandbox } from "e2b";
 import { v } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./functions";
 import { inference } from "./chatgpt";
-import { probe } from "./limit";
+import { probe, type Window } from "./limit";
 import { api, internal } from "../_generated/api";
 import { REPO, researchConfig, researcherName, tarball } from "./repo";
 import { reachable } from "./reach";
@@ -97,7 +97,10 @@ export const session = internalAction({
   handler: async (ctx, { version, ...session }) => {
     try {
       // A session with no model would hold its box until its time ran out, so ask first.
-      const { base, headers } = await inference(ctx), limit = await probe(base, (await researchConfig(version)).model, headers);
+      const { base, headers } = await inference(ctx);
+      let windows: Window[] | undefined;
+      const limit = await probe(base, (await researchConfig(version)).model, headers, (w) => { windows = w; });
+      if (windows) await ctx.runMutation(internal.shared.quota.save, { at: Date.now(), windows });
       if (limit) { await ctx.runMutation(internal.improve.research.notStarted, { id: session.id, limit }); return; }
       await ctx.runMutation(internal.shared.quota.works, {});
       await start(ctx, "session", version, { SESSION_ID: session.id, SESSION_SECRET: session.secret, CORE_URL: `${process.env.CONVEX_SITE_URL}/research`, BOT: await researcherName(),
