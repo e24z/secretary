@@ -4,7 +4,7 @@
 //   A ChatGPT plan   one rule, on every window the plan has: what the applicant asks for goes first, and may use all of it. What Secretary does
 //                    for itself gets only the spare: what is in reserve (the share of the window that has passed, less the share used)
 //                    beyond the part kept for the applicant: 20% in a window of hours, unless they say otherwise (`save_settings`, keep), and
-//                    in the week none, so research may take it to an even pace and never into deficit. `room` turns that into a number of
+//                    in the week none (keepWeek), so research may take it to an even pace and not into deficit. `room` turns that into a number of
 //                    sessions, by what earlier ones took (`measure`), and `explain` puts it in words. The model's own answers say what is used
 //                    (limit.ts), so Secretary asks before it starts anything (`lookFirst`). Without a recent reading, one session at a time.
 //
@@ -30,7 +30,7 @@ export interface Reading { at: number; windows: Window[] }
 const LOOK_MS = 10 * 60_000, FRESH_MS = 25 * 60_000; // one comes every 10 minutes while it matters, so this allows for one to be missed
 const SILENT_MS = 4 * 3_600_000; // to ask again where the answers don't say
 const DAY = 24 * 60;
-export const KEEP = 20, WEEK_KEEP = 0; // points of reserve kept for the applicant: in a window of hours, unless they say otherwise, and in a week
+export const KEEP = 20, WEEK_KEEP = 0; // points of reserve kept for the applicant, in a window of hours and in a week, unless they say otherwise
 const GUESS = 10, LONG_GUESS = 2; // points a session takes, of a window of hours and of a week, until enough have been measured
 const MEASURED = 3, LATELY = 10; // sessions it takes to go by them, and how many of the last ones count
 const long = (w: Pick<Window, "minutes">) => w.minutes >= DAY;
@@ -43,13 +43,13 @@ const EARLY = 3, ON_PACE = 2;
 const passed = (w: Window, now: number) => Math.min(100, Math.max(0, 100 * (1 - (w.resetsAt - now) / (w.minutes * 60_000))));
 /** Points of quota in reserve: negative when more is used than an even use of the window would have. */
 export const reserve = (w: Window, now: number) => now >= w.resetsAt ? 0 : passed(w, now) - w.used; // it has started again since
-export const inDeficit = (w: Window, now: number) => now < w.resetsAt && passed(w, now) >= EARLY && reserve(w, now) < -ON_PACE;
+export const inDeficit = (w: Window, now: number, allowed = 0) => now < w.resetsAt && passed(w, now) >= EARLY && reserve(w, now) < -allowed - ON_PACE;
 
-/** `keep`: the points kept for the applicant. `took`: what a session took of a window so long, if that is known. */
-export interface Rule { keep: number; took: (minutes: number) => number | undefined }
+/** `keep`, `keepWeek`: the points kept for the applicant, in a window of hours and in a week. Below 0, research may run that far ahead of the week's pace. `took`: what a session took of a window so long, if that is known. */
+export interface Rule { keep: number; keepWeek: number; took: (minutes: number) => number | undefined }
 /** 20 points of a week would stop research for its first day and a half or more. With none, what a session takes must still be in reserve first (`room`):
  * if it were enough not to be in deficit, three at once would use up the week some hours before its end. */
-const kept = (w: Window, { keep }: Rule) => long(w) ? WEEK_KEEP : keep;
+const kept = (w: Window, { keep, keepWeek }: Rule) => long(w) ? keepWeek : keep;
 /** Points in reserve beyond those kept. */
 export const spare = (w: Window, now: number, rule: Rule) => reserve(w, now) - kept(w, rule);
 const takes = (w: Window, rule: Rule) => rule.took(w.minutes) ?? (long(w) ? LONG_GUESS : GUESS);
@@ -59,7 +59,7 @@ export function room(reading: Reading | null, now: number, max: number, rule: Ru
   const one = Math.min(1, max);
   if (!reading?.windows.length) return one;
   // An old reading of the week still counts, as it was, until that week is over.
-  if (now - reading.at >= FRESH_MS) return reading.windows.some((w) => long(w) && now < w.resetsAt && inDeficit(w, reading.at)) ? 0 : one;
+  if (now - reading.at >= FRESH_MS) return reading.windows.some((w) => long(w) && now < w.resetsAt && inDeficit(w, reading.at, Math.max(0, -rule.keepWeek))) ? 0 : one;
   return Math.max(0, Math.min(max, ...reading.windows.map((w) => Math.floor(spare(w, now, rule) / takes(w, rule) + 1e-9))));
 }
 
@@ -74,12 +74,17 @@ export function explain(reading: Reading | null, now: number, max: number, rule:
     const r = reserve(w, now), left = spare(w, now, rule);
     const pace = r > ON_PACE ? `${pts(r)} in reserve` : r < -ON_PACE ? `${pts(-r)} in deficit` : "on pace";
     const which = w.minutes === 7 * DAY ? "week" : long(w) ? `${Math.round(w.minutes / DAY)}-day window` : `${Math.round(w.minutes / 60)}-hour window`;
-    return `The ${which} is ${pts(passed(w, now))} through and ${pts(w.used)} used, so ${pace}. ${kept(w, rule) ? `Research leaves the applicant ${pts(kept(w, rule))} in reserve, so` : "Research only keeps it out of deficit, so"} `
-      + `${left > 0 ? `${pts(left)} is spare` : "nothing is spare"}. `
+    const k = kept(w, rule), leaves = k > 0 ? `Research leaves the applicant ${pts(k)} in reserve` : k < 0 ? `Research may put it up to ${pts(-k)} in deficit, as the applicant chose, so it may run out before it resets` : "Research doesn't put it in deficit";
+    return `The ${which} is ${pts(passed(w, now))} through and ${pts(w.used)} used, so ${pace}. ${leaves}. ${left > 0 ? `${pts(left)} is spare` : "Nothing is spare"}. `
       + `An agent takes about ${pts(takes(w, rule))}${rule.took(w.minutes) === undefined ? ", a guess until a few have been measured" : ", going by the last ones"}.`;
   });
   return `${each.join(" ")} So ${agents(n)} may work now${n === max ? ", the most the applicant allows" : ""}. What the applicant asks for is never held back for this.`;
 }
+
+/** Why Secretary may be slow to fix itself, for the applicant, in words that need no other. */
+export const slow = async (ctx: QueryCtx, usd: number) => await onPlan(ctx)
+  ? "Fixing forms Secretary can't handle yet can be slow. Secretary shares your ChatGPT plan with you, so for fixing itself it only uses what you're not using. If you've used ChatGPT a lot this week, it slows down or waits. Your applications always go first. Want it faster? Just say so."
+  : `Fixing forms Secretary can't handle yet can be slow. Secretary spends at most $${usd} a day on fixing itself, and waits when that is used up. Your applications don't wait for this. Want it faster? The limit can be raised.`;
 
 /** What the applicant keeps, and what the last sessions took. */
 async function rule(ctx: QueryCtx): Promise<Rule> {
@@ -88,7 +93,8 @@ async function rule(ctx: QueryCtx): Promise<Rule> {
     const all = lately.flatMap((s) => s.quota?.took?.find((t) => t.minutes === minutes)?.points ?? []).slice(0, LATELY).sort((a, b) => a - b);
     return all.length < MEASURED ? undefined : Math.max(1, all[Math.floor(all.length / 2)]); // the answers are in whole points
   };
-  return { keep: (await ctx.db.query("applicant").unique())?.settings?.keep ?? KEEP, took };
+  const set = (await ctx.db.query("applicant").unique())?.settings;
+  return { keep: set?.keep ?? KEEP, keepWeek: set?.keepWeek ?? WEEK_KEEP, took };
 }
 
 const latest = (ctx: QueryCtx) => ctx.db.query("quota").first();
@@ -241,5 +247,5 @@ export async function quotaView(ctx: QueryCtx, max: number) {
     ...(await onPlan(ctx) ? { chatgptPlan: r?.windows.length ? { readAt: iso(r.at), recent: now - r.at < FRESH_MS,
       windows: r.windows.map((w) => ({ hours: Math.round(w.minutes / 60), usedPercent: Math.round(w.used), inReservePercent: Math.round(reserve(w, now)), sparePercent: Math.max(0, Math.round(spare(w, now, by))), resetsAt: iso(w.resetsAt) })) }
       : "no reading yet of what is used",
-      pace: { why: explain(r, now, max, by), keepPercent: by.keep, toChange: "save_settings, keep: for the window of hours, a larger number leaves the applicant more, a smaller one gives research more" } } : {}) };
+      pace: { why: explain(r, now, max, by), keepPercent: by.keep, keepWeekPercent: by.keepWeek, toChange: "save_settings, keep for the window of hours and keepWeek for the week: a larger number leaves the applicant more, a smaller one makes research faster" } } : {}) };
 }

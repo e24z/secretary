@@ -7,7 +7,7 @@ import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from
 import type { Doc } from "../_generated/dataModel";
 import { boxUsd, modelUsd } from "./prices";
 import { researches } from "./repo";
-import { onPlan, quotaView, sessionsNow } from "./quota";
+import { onPlan, quotaView, sessionsNow, slow } from "./quota";
 
 const plan = async (ctx: QueryCtx) => await onPlan(ctx) ? { plan: true } : {};
 const paid = (r: Doc<"costs">) => r.plan ? 0 : r.usd;
@@ -36,7 +36,7 @@ export async function ofSession(ctx: MutationCtx, s: Doc<"research">) {
 export const sessionLimit = async (ctx: QueryCtx) => (await ctx.db.query("applicant").unique())?.settings?.agents ?? 3;
 /** Whether Secretary works on itself: it has its GitHub App, and its sessions aren't set to none. */
 export const researchOn = async (ctx: QueryCtx) => researches() && await sessionLimit(ctx) > 0;
-const dayLimit = () => Number(process.env.RESEARCH_DAY_USD ?? 10);
+export const dayLimit = () => Number(process.env.RESEARCH_DAY_USD ?? 10);
 
 /** What Secretary may still spend on getting better (RESEARCH_DAY_USD in any 24 hours): sessions, their runs and boxes, and
  * test fills. On a ChatGPT plan, that is boxes alone. A run counts once it ends, so those already going when it runs out can take it slightly over. */
@@ -61,6 +61,7 @@ export const spending = internalQuery({
       research: { on: await researchOn(ctx), agentsAtOnce: await sessionLimit(ctx), agentsAllowedNow: await sessionsNow(ctx, await sessionLimit(ctx)), limitUsdIn24Hours: dayLimit(), leftUsd: usd(Math.max(0, await researchLeft(ctx))),
         toChangeLimit: "in their copy of the repository: npx convex env set RESEARCH_DAY_USD <dollars>", toChangeAgents: "save_settings, agents; 0 stops them" },
       ...await quotaView(ctx, await sessionLimit(ctx)),
+      ...(await researchOn(ctx) ? { whyResearchCanBeSlow: await slow(ctx, dayLimit()) } : {}),
       researchCovers: "Secretary's own tries at reading and filling forms with invented answers, as well as its research agents; list_repairs says whether an agent has worked",
       notCounted: `Convex's own bill, and you${await onPlan(ctx) ? "; model calls use their ChatGPT plan, so only sandboxes cost dollars" : ""}` };
   },

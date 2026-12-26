@@ -49,7 +49,7 @@ it("keeps the applicant's profile, and tracks an application", async () => {
 
 it("starts with nothing about the applicant, keeps one row of it, and gives a PDF it makes by link", async () => {
   const { t, connect } = world(), call = await connect();
-  expect(JSON.parse((await call("get_profile")).text)).toEqual({ profile: {}, settings: { tailor: null, agents: null, github: false } });
+  expect(JSON.parse((await call("get_profile")).text)).toEqual({ profile: {}, settings: { tailor: null, agents: null, keep: null, keepWeek: null, github: false } });
   await call("save_settings", { tailor: true });
   await call("save_profile", { facts: { name: "Ada" } });
   const made = await call("make_document", { name: "CV", markdown: "# Ada" });

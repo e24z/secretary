@@ -58,6 +58,7 @@ export default defineSchema({
       tailor: v.optional(v.boolean()),
       agents: v.optional(v.number()), // how many research sessions may run at once; 0 for none (shared/costs.ts)
       keep: v.optional(v.number()), // of a ChatGPT plan's 5-hour window, how many points in reserve research leaves them (shared/quota.ts)
+      keepWeek: v.optional(v.number()), // the same for its week; below 0, how far ahead of an even pace research may run
     })),
   }),
 

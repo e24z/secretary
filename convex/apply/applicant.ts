@@ -149,12 +149,16 @@ export const profile = internalQuery({
 /** How the applicant wants Secretary to work (convex/schema.ts, applicant.settings). */
 export const settings = internalQuery({
   args: {},
-  handler: async (ctx) => ({ tailor: (await applicant(ctx))?.settings?.tailor ?? null, agents: (await applicant(ctx))?.settings?.agents ?? null, keep: (await applicant(ctx))?.settings?.keep ?? null, github: readsGithub() }),
+  handler: async (ctx) => ({ tailor: (await applicant(ctx))?.settings?.tailor ?? null, agents: (await applicant(ctx))?.settings?.agents ?? null, keep: (await applicant(ctx))?.settings?.keep ?? null, keepWeek: (await applicant(ctx))?.settings?.keepWeek ?? null, github: readsGithub() }),
 });
 
 export const saveSettings = internalMutation({
-  args: { tailor: v.optional(v.boolean()), agents: v.optional(v.number()), keep: v.optional(v.number()) },
-  handler: async (ctx, changes) => { await saveApplicant(ctx, { settings: { ...(await applicant(ctx))?.settings, ...changes } }); },
+  args: { tailor: v.optional(v.boolean()), agents: v.optional(v.number()), keep: v.optional(v.number()), keepWeek: v.optional(v.number()) },
+  handler: async (ctx, changes) => {
+    await saveApplicant(ctx, { settings: { ...(await applicant(ctx))?.settings, ...changes } });
+    if ((changes.keepWeek ?? 0) < 0) return "Saved. Tell the applicant plainly: research may now use their week faster than it passes, so their ChatGPT plan may run out before the week resets, "
+      + "for their own ChatGPT and Codex use and for applications that need the model. keepWeek 0 goes back to the usual pace.";
+  },
 });
 
 /** Merge facts into the profile; an empty value removes a fact. */

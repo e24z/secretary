@@ -123,7 +123,7 @@ describe("applicant flow", () => {
     expect(ready).toMatchObject({ stage: "ready", missing: [] });
     expect(ready.notes?.[0]).toMatch(/the applicant's own CV.*make this role's CV/u);
     // An applicant who chose their own CV as it is hears no such note.
-    expect(await t.query(internal.apply.applicant.settings, {})).toEqual({ tailor: null, agents: null, keep: null, github: false });
+    expect(await t.query(internal.apply.applicant.settings, {})).toEqual({ tailor: null, agents: null, keep: null, keepWeek: null, github: false });
     await t.mutation(internal.apply.applicant.saveSettings, { tailor: false });
     expect((await t.mutation(internal.apply.applicant.savePacket, { id: app.id, answers: {}, documents: { cv: documentId } })).notes).toBeUndefined();
     expect((await t.mutation(internal.apply.applicant.startFill, { id: app.id })).stage).toBe("filling");
@@ -1233,7 +1233,9 @@ describe("a ChatGPT plan", () => {
     await save(0, undefined, Date.now() + 5 * H);
     expect(await said()).toMatchObject({ research: { agentsAllowedNow: 2 }, chatgptPlan: { windows: [{ inReservePercent: 40, sparePercent: 20 }] }, pace: { keepPercent: 20 } });
     await t.mutation(internal.apply.applicant.saveSettings, { keep: 30 });
-    expect(await said()).toMatchObject({ research: { agentsAllowedNow: 1 }, pace: { keepPercent: 30, why: expect.stringMatching(/leaves the applicant 30% in reserve, so 10% is spare.*a guess/) } });
+    expect(await said()).toMatchObject({ research: { agentsAllowedNow: 1 }, pace: { keepPercent: 30, why: expect.stringMatching(/leaves the applicant 30% in reserve\. 10% is spare.*a guess/) } });
+    expect(await t.mutation(internal.apply.applicant.saveSettings, { keepWeek: -10 })).toMatch(/may run out before the week resets/);
+    expect(await t.mutation(internal.apply.applicant.saveSettings, { keepWeek: 0 })).toBeNull();
     // Two side by side took 8 points, so 4 each; then one alone took 2, and one that ended at once says nothing.
     const start = (used: number) => t.run((ctx) => ctx.db.insert("research", { status: "running", heartbeat: 0, costUsd: 0, tokens: { input: 0, cached: 0, output: 0 } })).then(async (id) => { await save(used, id); return id; });
     const end = async (id: Id<"research">, used: number) => { await t.run((ctx) => ctx.db.patch(id, { status: "ended", endedAt: Date.now() })); await save(used, id); return (await t.run((ctx) => ctx.db.get(id)))!.quota!.took?.[0].points; };

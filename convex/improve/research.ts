@@ -8,11 +8,11 @@
 // here, and closes. Before its box starts, the model is asked whether its account is at a limit; if it is, or becomes so during
 // a session, research pauses (shared/quota.ts, which also says how many sessions a ChatGPT plan has room for). After each session
 // its incident rests, longer each time, so one form nobody can fix does not take everything, except when the model's limit ended it; a new version reading the form, or the listing closing, ends the incident.
-import { ofSession, researchLeft, sessionLimit } from "../shared/costs";
+import { dayLimit, ofSession, researchLeft, sessionLimit } from "../shared/costs";
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, type MutationCtx, type QueryCtx } from "../shared/functions";
 import { limitArg, limitWords } from "../shared/limit";
-import { lookFirst, onPlan, pause, paused, sessionsNow } from "../shared/quota";
+import { lookFirst, onPlan, pause, paused, sessionsNow, slow } from "../shared/quota";
 import { researches } from "../shared/repo";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -102,9 +102,10 @@ export const repairs = internalQuery({
     const closed = (await ctx.db.query("incidents").withIndex("by_status", (q) => q.eq("status", "closed")).order("desc").take(50)).filter((i) => (i.closedAt ?? 0) > Date.now() - 7 * 86_400_000);
     const working = await running(ctx), max = await sessionLimit(ctx), left = await researchLeft(ctx), held = await paused(ctx), room = await sessionsNow(ctx, max);
     return { open, closedThisWeek: await Promise.all(closed.map(async (i) => ({ ...await what(i), at: when(i.closedAt!), because: i.resolution ?? null }))),
-      agents: { working: working.length, mostAtOnce: max, startByThemselves: !researches() ? "no: the research agent is not set up" : max === 0 ? "no: they are set to 0"
+      agents: { working: working.length, mostAtOnce: max, startByThemselves: !researches() ? "no: research is off, and stays off until the applicant asks for it (AGENTS.md, \"The research agent\")" : max === 0 ? "no: they are set to 0"
         : left < WORTHWHILE_USD ? "not until some of the day's spending limit is free again" : held ? `not now: ${held.why}; Secretary looks again by itself at ${when(held.until)}`
-        : room === 0 ? "not now: the ChatGPT plan has too little in reserve beyond what is kept for the applicant; get_spending says why, and how to change it" : "yes, when something breaks" } };
+        : room === 0 ? "not now: the ChatGPT plan has too little in reserve beyond what is kept for the applicant; get_spending says why, and how to change it" : "yes, when something breaks",
+        ...(researches() && max > 0 ? { whyItCanBeSlow: await slow(ctx, dayLimit()) } : {}) } };
   },
 });
 

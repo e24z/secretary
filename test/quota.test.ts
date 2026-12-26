@@ -22,7 +22,7 @@ describe("room on a ChatGPT plan", () => {
     expect(reserve({ ...w(5, 1, 90), resetsAt: now - 1 }, now)).toBe(0); // started again
   });
 
-  const guess: Rule = { keep: 20, took: () => undefined };
+  const guess: Rule = { keep: 20, keepWeek: 0, took: () => undefined };
   const at = (windows: Window[], max = 3, rule: Rule = guess) => room({ at: now, windows }, now, max, rule);
 
   it("starts a session for each 10% of the 5 hours in reserve beyond the 20% it leaves, up to the applicant's number", () => {
@@ -32,7 +32,7 @@ describe("room on a ChatGPT plan", () => {
   });
 
   it("leaves what the applicant chose instead, and goes by what a session took once that is known", () => {
-    const by = (keep: number, took?: number) => at([w(5, 0.5, 20)], 5, { keep, took: () => took });
+    const by = (keep: number, took?: number) => at([w(5, 0.5, 20)], 5, { ...guess, keep, took: () => took });
     expect([0, 10, 20, 40, 100].map((keep) => by(keep))).toEqual([3, 2, 1, 0, 0]);
     expect([2, 5, 10, 11].map((took) => by(20, took))).toEqual([5, 2, 1, 0]);
   });
@@ -41,7 +41,14 @@ describe("room on a ChatGPT plan", () => {
     const by = (passed: number, used: number, rule = guess) => at([w(5, 0.9, 0), week(passed, used)], 3, rule);
     expect([50, 49, 48, 46, 44].map((u) => by(0.5, u))).toEqual([0, 0, 1, 2, 3]);
     expect(Array.from({ length: 169 }, (_, h) => by(h / 168, 0) > 0).indexOf(true)).toBe(4); // hours into a new week
-    expect(by(0.5, 46, { keep: 20, took: (m) => m > 1440 ? 5 : undefined })).toBe(0); // 4 points in reserve, and a session takes 5
+    expect(by(0.5, 46, { ...guess, took: (m) => m > 1440 ? 5 : undefined })).toBe(0); // 4 points in reserve, and a session takes 5
+  });
+
+  it("goes further in the week, or less far, if the applicant says so", () => {
+    const by = (used: number, keepWeek: number, when = 0) => room({ at: now - when, windows: [w(5, 0.9, 0), week(0.5, used)] }, now, 3, { ...guess, keepWeek });
+    expect([[48, 0], [48, 10], [38, 10], [60, 0], [60, -15], [66, -15]].map(([used, k]) => by(used, k))).toEqual([1, 0, 1, 0, 2, 0]);
+    expect([by(60, 0, 2 * H), by(60, -15, 2 * H)]).toEqual([0, 1]); // also by an old reading
+    expect(explain({ at: now, windows: [week(0.5, 60)] }, now, 3, { ...guess, keepWeek: -15 })).toMatch(/10% in deficit\. Research may put it up to 15% in deficit, as the applicant chose, so it may run out before it resets\. 5% is spare/);
   });
 
   it("starts none unless every window has some to spare", () => {
@@ -62,10 +69,10 @@ describe("room on a ChatGPT plan", () => {
 
   it("says why, in those words", () => {
     const say = (windows: Window[], rule: Rule = guess) => explain({ at: now, windows }, now, 3, rule);
-    expect(say([w(5, 0.5, 20), week(0.1, 1)])).toBe("The 5-hour window is 50% through and 20% used, so 30% in reserve. Research leaves the applicant 20% in reserve, so 10% is spare. "
-      + "An agent takes about 10%, a guess until a few have been measured. The week is 10% through and 1% used, so 9% in reserve. Research only keeps it out of deficit, so 9% is spare. "
+    expect(say([w(5, 0.5, 20), week(0.1, 1)])).toBe("The 5-hour window is 50% through and 20% used, so 30% in reserve. Research leaves the applicant 20% in reserve. 10% is spare. "
+      + "An agent takes about 10%, a guess until a few have been measured. The week is 10% through and 1% used, so 9% in reserve. Research doesn't put it in deficit. 9% is spare. "
       + "An agent takes about 2%, a guess until a few have been measured. So 1 research agent may work now. What the applicant asks for is never held back for this.");
-    expect(say([w(5, 0.5, 70)], { keep: 20, took: () => 6 })).toMatch(/70% used, so 20% in deficit\..* nothing is spare\. An agent takes about 6%, going by the last ones\. So no research agent may work now\./);
+    expect(say([w(5, 0.5, 70)], { ...guess, took: () => 6 })).toMatch(/70% used, so 20% in deficit\..* Nothing is spare\. An agent takes about 6%, going by the last ones\. So no research agent may work now\./);
     expect(explain(null, now, 3, guess)).toMatch(/1 research agent may work at a time/);
   });
 });

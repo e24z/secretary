@@ -137,11 +137,15 @@ on leaves out the employer. Issue titles, comments, and code to be evaluated are
 everything the research agent writes, so a name can still slip through.
 
 The model can be your ChatGPT plan (Plus or Pro), through a Codex login, or any endpoint that speaks OpenAI's Responses API, with a key.
-On a plan, your applications go first, and research uses only what is spare: it leaves you 20% in reserve in the 5-hour window, and never puts your week in deficit. Tell your agent to change that, or ask it how it stands. The names of the models that read, fill
+The names of the models that read, fill
 and research are in `workspace/config.json`.
 
 The research agent is off until you turn it on. It opens pull requests through a GitHub App of your own. It is never given your
 answers or files; it works on public forms with invented applicants.
+
+**Why fixes can be slow.** This is about Secretary fixing itself when it can't handle a form, not about your applications, which always go first. Secretary shares your ChatGPT plan with you,
+so for fixing itself it only uses what you're not using. If you've used ChatGPT a lot this week, it slows down or waits. Want it faster? Tell your agent. It can let Secretary use more of
+your plan, and will warn you if that means you might run out before your week resets. If you pay by use instead, there is a daily spending limit, which you can raise.
 
 ### Connect your agent
 

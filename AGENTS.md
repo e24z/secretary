@@ -138,8 +138,9 @@ If the machine stops, nothing changes until the token ends. Then everything wait
 **How much of it is used.** One rule, by pace: a plan is in reserve when less of a window is used than has passed of it, and in deficit when more is.
 - What they ask for goes first, and may use all of the plan.
 - Research gets only what is in reserve beyond the 20% it leaves them in the 5-hour window. Halfway through with 20% used, 30% is in reserve and 10% is spare: room for one session.
-  It also needs the week to have in reserve what the session will take, so research never puts the week in deficit. What a session takes is measured, after a first guess of 10% of the 5 hours and 2% of the week.
-- They change the 20% by telling their agent (`save_settings`, `keep`), and `get_spending` says in words how it stands and why that many agents may work.
+  It also needs the week to have in reserve what the session will take, so research doesn't put the week in deficit. What a session takes is measured, after a first guess of 10% of the 5 hours and 2% of the week.
+- They change either by telling their agent: `save_settings`, `keep` for the 5 hours and `keepWeek` for the week. Below 0, `keepWeek` lets research run ahead of the week's pace; tell them first that they may run out before it resets.
+- `get_spending` says in words how it stands and why that many agents may work.
 - At the plan's limit, a form that needs the model waits instead of failing. Reading goes on by itself afterwards. For filling, their agent is told when it can be started, as they have to be there to review it.
 
 The model's answers say what is used, so this needs nothing more.
@@ -153,6 +154,9 @@ If instead `INFERENCE_BASE_URL` is a proxy of theirs in front of a ChatGPT plan,
 Leave it off unless they ask for it. It can spend up to `RESEARCH_DAY_USD` ($10 by default) in any 24 hours, of which a ChatGPT plan's model calls are no part, and it starts by itself
 once the app below is there and `RESEARCH` isn't `off`. It acts on GitHub as an app of their own, never anyone else's,
 and its issues, comments, pull requests and merges carry the app's name.
+
+When they turn it on, tell them that fixes can be slow, and why, in words like these: "Secretary shares your ChatGPT plan with you, so for fixing itself it only uses what you're not using.
+If you've used ChatGPT a lot this week, it slows down or waits. Your applications always go first. Want it faster? Tell me." If they pay by use, it is `RESEARCH_DAY_USD` that holds it back.
 
 If they made the app during setup, do step 2, then `npx convex env remove RESEARCH`, and it is on. If not:
 
