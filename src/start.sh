@@ -17,4 +17,9 @@ if [ -n "$VNC_PASSWORD" ]; then
 fi
 until curl -sf $CDP_URL/json/version >/dev/null; do sleep 0.3; done
 cd /app
+if [ -n "$RELAY" ]; then # a ChatGPT plan
+  node --import tsx src/relay.ts &
+  export INFERENCE_BASE_URL="http://127.0.0.1:8100/$RELAY"
+  until curl -s "$INFERENCE_BASE_URL" >/dev/null; do sleep 0.3; done
+fi
 node --import tsx "src/$PROGRAM.ts"

@@ -18,6 +18,9 @@ const API = () => process.env.GITHUB_API ?? "https://api.github.com";
 /** Whether this copy can reach GitHub at all. */
 export const onGitHub = () => Boolean(process.env.RESEARCHER_APP_KEY || process.env.GITHUB_TOKEN);
 
+/** Whether the owner wants the research agent: it needs the app, and RESEARCH=off keeps the app for Secretary's own use of GitHub (src/keys.ts). */
+export const researches = () => !!process.env.RESEARCHER_APP_KEY && process.env.RESEARCH !== "off";
+
 /** One call to GitHub's API, as the core unless given another authorization. */
 export async function github<T>(path: string, o: { method?: string; body?: object; authorization?: string } = {}): Promise<T> {
   if (!REPO) throw new Error("Set REPO to your copy of this repository, owner/name");

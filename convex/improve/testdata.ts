@@ -38,8 +38,8 @@ type Message = { role: "developer" | "user" | "assistant"; content: string };
 
 /** One model call, its cost recorded as Secretary's own (shared/costs.ts). Streamed and not stored, as a ChatGPT plan requires. */
 async function ask(ctx: ActionCtx, input: Message[], json = false) {
-  const { base, key } = await inference(ctx);
-  const events = await new OpenAI({ baseURL: base, apiKey: key }).responses.create({ model: MODEL(), input, store: false, stream: true,
+  const { base, headers } = await inference(ctx);
+  const events = await new OpenAI({ baseURL: base, apiKey: "in the headers", defaultHeaders: headers }).responses.create({ model: MODEL(), input, store: false, stream: true,
     ...(json ? { text: { format: { type: "json_object" as const } } } : {}) });
   let text = "";
   for await (const e of events) {

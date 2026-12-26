@@ -1,5 +1,6 @@
 // Sign in with ChatGPT: the model paid for by the owner's ChatGPT plan, in place of an API key. The owner signs in once (src/signin.ts,
-// AGENTS.md); from then on every model call uses their plan, and INFERENCE_BASE_URL and INFERENCE_API_KEY are left alone.
+// AGENTS.md); from then on every model call uses their plan, and INFERENCE_BASE_URL and INFERENCE_API_KEY are left alone. The other way to use a plan,
+// and the first choice in AGENTS.md, is a Codex login (codex.ts). Whichever was set up last is the one in use.
 //
 // The whole exchange happens here, so no token is ever outside this deployment: `begin` gives the address the owner opens, and `finish` takes
 // the address their browser ends up at, which holds a code that is worth nothing without the secret kept here. An access token lasts an hour.
@@ -8,6 +9,7 @@
 import { ConvexError, v } from "convex/values";
 import { decodeJwt } from "jose";
 import { internal } from "../_generated/api";
+import { calling, drop } from "./codex";
 import { internalAction, internalMutation, internalQuery, type ActionCtx, type MutationCtx, type QueryCtx } from "./functions";
 import { report } from "./lib";
 
@@ -22,8 +24,8 @@ const row = (ctx: QueryCtx) => ctx.db.query("chatgpt").first();
 const base64url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const random = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
 
-/** Whether the owner has signed in with ChatGPT, even if that has since ended: Secretary never turns to an API key by itself, which would cost money. */
-export const signedIn = async (ctx: QueryCtx) => !!(await row(ctx))?.clientId;
+/** Whether the owner has chosen their ChatGPT plan, even if the login has since ended: Secretary never turns to an API key by itself, which would cost money. */
+export const signedIn = async (ctx: QueryCtx) => !!(await row(ctx))?.clientId || !!await ctx.db.query("codex").first();
 
 /** Start signing in. The owner opens the address and presses Allow. */
 export const begin = internalAction({
@@ -87,13 +89,13 @@ async function token(params: Record<string, string>): Promise<Tokens> {
   throw new (/^(invalid_grant|invalid_client|invalid_refresh_token|token_expired|refresh_token_\w+)$/.test(code) ? Refused : Error)(`OpenAI refused the sign-in: ${code}`);
 }
 
-/** New tokens. Boxes already running hold the old one, so they are given the new (boxes.ts): at once, and again for any that was just starting. */
+/** New tokens. */
 export const save = internalMutation({
   args: { clientId: v.optional(v.string()), access: v.string(), refresh: v.string(), until: v.number() },
   handler: async (ctx, { clientId, ...tokens }) => {
     const r = (await row(ctx))!;
     await ctx.db.patch("chatgpt", r._id, { ...tokens, ...(clientId ? { clientId, pending: undefined } : {}), renewing: undefined, ended: undefined });
-    for (const after of [0, 2 * 60_000]) await ctx.scheduler.runAfter(after, internal.shared.boxes.renewed, {});
+    if (clientId) await drop(ctx);
   },
 });
 
@@ -144,13 +146,17 @@ export async function fresh(ctx: ActionCtx, margin = 10 * 60_000): Promise<strin
   throw new Error("the ChatGPT sign-in could not be renewed in time");
 }
 
-/** Where the model is, and the key for it. */
-export async function inference(ctx: ActionCtx): Promise<{ base: string; key: string; chatgpt: boolean }> {
+/** Where the model is, and the headers it asks for. `until`: when they end, which only a ChatGPT plan's do. */
+export async function inference(ctx: ActionCtx): Promise<{ base: string; headers: Record<string, string>; until?: number }> {
+  const codex = await ctx.runQuery(internal.shared.codex.login, {});
+  if (codex) return calling(codex);
   const access = await fresh(ctx);
-  return access ? { base: API, key: access, chatgpt: true } : { base: process.env.INFERENCE_BASE_URL!, key: process.env.INFERENCE_API_KEY!, chatgpt: false };
+  if (!access) return { base: process.env.INFERENCE_BASE_URL!, headers: { authorization: `Bearer ${process.env.INFERENCE_API_KEY}` } };
+  return { base: API, headers: { authorization: `Bearer ${access}` }, until: (await ctx.runQuery(internal.shared.chatgpt.until, {}))! };
 }
+export const until = internalQuery({ args: {}, handler: async (ctx) => (await row(ctx))?.until ?? null });
 
-/** Every minute: renew well before the end, since a box runs for up to an hour on the token it has. */
+/** Every minute: renew well before the end, so that nothing has to wait for it. */
 export const tidy = internalMutation({
   args: {},
   handler: async (ctx: MutationCtx) => {
@@ -164,8 +170,8 @@ export const renew = internalAction({ args: {}, handler: async (ctx) => { await 
 export const disconnect = internalAction({
   args: {},
   handler: async (ctx): Promise<string> => {
-    const had = await ctx.runMutation(internal.shared.chatgpt.forget, {});
-    if (!had) return "There was no ChatGPT sign-in.";
+    const { had, codex } = await ctx.runMutation(internal.shared.chatgpt.forget, {});
+    if (!had) return codex ? "Secretary no longer uses the Codex login. Codex itself is still signed in on its machine." : "There was no ChatGPT sign-in.";
     try {
       const { revocation_endpoint } = await (await fetch(DISCOVERY)).json();
       const r = await fetch(revocation_endpoint, { method: "POST", body: new URLSearchParams({ ...had, token_type_hint: "refresh_token" }) });
@@ -177,9 +183,9 @@ export const disconnect = internalAction({
 export const forget = internalMutation({
   args: {},
   handler: async (ctx) => {
-    const r = await row(ctx);
-    if (!r?.clientId) return null;
+    const r = await row(ctx), codex = await drop(ctx);
+    if (!r?.clientId) return { had: null, codex };
     await ctx.db.replace("chatgpt", r._id, { host: r.host });
-    return r.refresh ? { token: r.refresh, client_id: r.clientId } : null;
+    return { had: r.refresh ? { token: r.refresh, client_id: r.clientId } : null, codex };
   },
 });

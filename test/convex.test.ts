@@ -13,14 +13,11 @@ import { start as startSession } from "../convex/improve/research";
 import { examForms } from "../convex/improve/evaluations";
 import { nameOf } from "../convex/shared/lib";
 
-/** E2B, as far as boxes.ts goes: the boxes it was asked for, and changes to what they may reach. */
-const e2b = vi.hoisted(() => ({ made: [] as any[], changed: [] as any[] }));
+/** E2B, as far as boxes.ts goes: the boxes it was asked for. */
+const e2b = vi.hoisted(() => ({ made: [] as any[] }));
 vi.mock("e2b", () => ({ Sandbox: {
-  create: async (_image: string, o: any) => { e2b.made.push(o); return { files: { write: async () => {} }, commands: { run: async () => ({ disconnect: async () => {} }) }, getHost: () => "live.test", kill: async () => {} }; },
-  list: ({ query }: any) => { let more = true; return { get hasNext() { return more; }, nextItems: async () => { more = false;
-    return e2b.made.flatMap((o, i) => o.metadata.model === query.metadata.model ? [{ sandboxId: String(i), metadata: o.metadata }] : []); } }; },
-  getInfo: async (id: string) => ({ network: { allowOut: e2b.made[Number(id)].network.allowOut, denyOut: ["0.0.0.0/0"], allowPublicTraffic: true } }),
-  updateNetwork: async (id: string, network: object) => { e2b.changed.push({ id, network }); },
+  create: async (_image: string, o: any) => { e2b.made.push(o); return { files: { write: async () => {} }, commands: { run: async (_c: string, r: any) => { if (r.envs) o.envs = r.envs; return { disconnect: async () => {} }; } }, getHost: () => "live.test", kill: async () => {} }; },
+  list: ({ query }: any) => ({ nextItems: async () => e2b.made.flatMap((o, i) => o.metadata.box === query.metadata.box ? [{ sandboxId: String(i), metadata: o.metadata }] : []) }),
 } }));
 
 const modules = import.meta.glob("../convex/**/*.*s");
@@ -1157,8 +1154,8 @@ describe("a ChatGPT plan", () => {
     expect(await t.run(async (ctx) => (await ctx.db.query("reports").collect()).map((r) => r.text))).toEqual([expect.stringMatching(/npm run signin/)]);
   });
 
-  it("is what a box's model calls use, in boxes already running too, and a session starts none while it is at its limit", async () => {
-    const { t } = await setup(), key = (n: number) => ({ "api.openai.com": [{ transform: { headers: { Authorization: `Bearer access-${n}` } } }] });
+  it("is what a box's model calls use, through its relay and with no token in what it is given, and a session starts none while it is at its limit", async () => {
+    const { t } = await setup();
     let limited = true;
     await signIn(t, openai());
     vi.stubEnv("GITHUB_TOKEN", "x"); vi.stubEnv("SECRETARY_IMAGE", "secretary:test"); vi.stubEnv("CONVEX_CLOUD_URL", "https://cloud.test");
@@ -1175,23 +1172,64 @@ describe("a ChatGPT plan", () => {
       await t.action(internal.shared.boxes.session, { id, secret: "s", version: "v1" });
       return t.run((ctx) => ctx.db.get(id));
     };
-    e2b.made.length = e2b.changed.length = 0;
+    const survey = async () => { await t.action(internal.shared.boxes.run, { id: await t.mutation(internal.improve.lab.trial, { version: "v2", kind: "survey", formId: await form(t, "https://jobs.example.com/acme/1") }), secret: "s", version: "v2", applicant: false }); return e2b.made.at(-1); };
+    const model = (box: string) => t.action(api.shared.boxes.model, { box });
+    e2b.made.length = 0;
     expect(await session()).toBeNull();
     expect(e2b.made).toEqual([]);
-    expect(asked).toEqual(["https://api.openai.com/v1/responses Bearer access-1"]);
+    expect(asked.splice(0)).toEqual(["https://api.openai.com/v1/responses Bearer access-1"]);
     limited = false;
+    const made = await survey();
+    expect(made.network).toMatchObject({ allowOut: ["*"] });
+    expect(made.envs.RELAY).toMatch(/^[0-9a-f]{32}$/);
+    expect(JSON.stringify(made)).not.toContain("access-1");
+    expect(await model(made.metadata.box)).toEqual({ base: "https://api.openai.com/v1", headers: { authorization: "Bearer access-1" }, until: expect.any(Number) });
+    expect(await model("0".repeat(32))).toBeNull(); // no such box
+
+    // The Codex login instead, chosen later, so it is the one used.
+    vi.stubEnv("PLAN_KEY", "k");
+    const post = (login: object) => t.fetch("/plan", { method: "POST", body: JSON.stringify({ login }), headers: { authorization: "Bearer k" } }).then((r) => r.status);
+    const login = { access: "codex-1", account: "acc", until: Date.now() + 3_600_000 };
+    expect(await post(login)).toBe(200);
+    expect((await model(made.metadata.box))!.base).toBe("https://api.openai.com/v1"); // not asked for, so not kept
+    await t.mutation(internal.shared.codex.use, {});
+    await expect(model(made.metadata.box)).rejects.toThrow(/not arrived/); // and nothing else is paid instead
+    expect(await post({ access: "x" })).toBe(400);
+    expect(await post(login)).toBe(200);
+    expect(await model(made.metadata.box)).toEqual({ base: "https://chatgpt.com/backend-api/codex", headers: { authorization: "Bearer codex-1", "chatgpt-account-id": "acc", originator: "secretary" }, until: login.until });
+    await session();
+    expect(asked).toEqual(["https://chatgpt.com/backend-api/codex/responses Bearer codex-1"]);
+
+    // Once it ends, research waits, and the owner is told once.
+    const now = async () => (await t.query(internal.shared.costs.spending, {})).research.agentsAllowedNow;
+    expect(await now()).toBe(1);
+    vi.setSystemTime(login.until);
+    for (let i = 0; i < 2; i++) await t.mutation(internal.shared.codex.tidy, {});
+    expect(await now()).toBe(0);
+    expect(await t.run(async (ctx) => (await ctx.db.query("reports").collect()).map((r) => r.text))).toEqual([expect.stringMatching(/no fresh Codex login/)]);
+    await post({ ...login, until: Date.now() + 3_600_000 });
+    expect(await now()).toBe(1);
+    await t.action(internal.shared.chatgpt.disconnect, {});
+    expect(await t.run((ctx) => ctx.db.query("codex").collect())).toEqual([]);
+  });
+
+  it("is not in a box paid for with an API key, which E2B adds on the way out", async () => {
+    const { t } = await setup();
+    vi.stubEnv("GITHUB_TOKEN", "x"); vi.stubEnv("SECRETARY_IMAGE", "secretary:test"); vi.stubEnv("CONVEX_CLOUD_URL", "https://cloud.test");
+    vi.stubEnv("INFERENCE_BASE_URL", "https://paid.example/v1"); vi.stubEnv("INFERENCE_API_KEY", "sk-paid");
+    vi.stubGlobal("fetch", async () => new Response("tar"));
+    e2b.made.length = 0;
     await t.action(internal.shared.boxes.run, { id: await t.mutation(internal.improve.lab.trial, { version: "v2", kind: "survey", formId: await form(t, "https://jobs.example.com/acme/1") }), secret: "s", version: "v2", applicant: false });
-    expect(e2b.made).toMatchObject([{ metadata: { model: "chatgpt" }, network: { rules: key(1) } }]);
-    await t.mutation(internal.shared.chatgpt.save, { access: "access-2", refresh: "refresh-2", until: Date.now() + 3_600_000 });
-    await t.action(internal.shared.boxes.renewed, {});
-    expect(e2b.changed).toEqual([{ id: "0", network: { allowOut: ["*"], denyOut: ["0.0.0.0/0"], rules: key(2) } }]);
+    expect(e2b.made).toMatchObject([{ network: { rules: { "paid.example": [{ transform: { headers: { authorization: "Bearer sk-paid" } } }] } }, envs: { RELAY: "", INFERENCE_BASE_URL: "https://paid.example/v1" } }]);
+    expect(JSON.stringify(e2b.made[0].envs)).not.toContain("sk-paid");
+    expect(await t.action(api.shared.boxes.model, { box: e2b.made[0].metadata.box })).toBeNull(); // no key is handed out
   });
 
   it("takes readings with their own key alone, and never goes back to an older one", async () => {
     const { t } = await setup(), at = Date.now(), windows = [{ used: 40, minutes: 300, resetsAt: at + 9_000_000 }];
-    const post = (body: object, key = "k") => t.fetch("/quota", { method: "POST", body: JSON.stringify(body), headers: { authorization: `Bearer ${key}` } }).then((r) => r.status);
+    const post = (body: object, key = "k") => t.fetch("/plan", { method: "POST", body: JSON.stringify(body), headers: { authorization: `Bearer ${key}` } }).then((r) => r.status);
     expect(await post({ at, windows }, "undefined")).toBe(401); // no key is set
-    vi.stubEnv("QUOTA_KEY", "k");
+    vi.stubEnv("PLAN_KEY", "k");
     expect(await post({ at, windows }, "other")).toBe(401);
     expect(await post({ at, windows: [{ ...windows[0], used: 140 }] })).toBe(400);
     expect(await post({ at, windows })).toBe(200);

@@ -1,11 +1,14 @@
 // How the owner's agent gets in. It is given /mcp and nothing secret; Convex's MCP component runs the sign-in (OAuth 2.1)
 // that ChatGPT, Claude and Codex know how to do, and keeps only hashes of what it hands out. The one step that is ours is
-// saying yes: a page (/connect, in http.ts) where the owner proves the copy is theirs with MCP_KEY.
+// saying yes: a page (/connect, in http.ts) where the owner proves the copy is theirs, with MCP_KEY or
+// with a one-time code (`npm run connect`), which can go through a chat: it lets in one agent, within 15 minutes, and is then worth nothing.
 // A program that can send a header may instead use MCP_KEY itself as its bearer token.
 // The component's own tool server is not used: it has no events (events.ts). `serve` in mcp.ts answers instead.
 import { McpServer } from "@convex-dev/mcp";
 import { components } from "../_generated/api";
-import type { ActionCtx } from "../shared/functions";
+import { v } from "convex/values";
+import { internal } from "../_generated/api";
+import { internalMutation, type ActionCtx } from "../shared/functions";
 import { sha256 } from "../shared/lib";
 import { randomToken } from "../shared/token";
 import { serve } from "./mcp";
@@ -37,11 +40,34 @@ export async function asking(ctx: ActionCtx, requestId: string) {
   return { name: r.clientName ?? "An agent", to: to.host || to.protocol };
 }
 
+const tidied = (code: string) => code.toUpperCase().replace(/[^A-Z2-7]/g, "");
+/** A one-time code, for someone who can't copy the key: 100 random bits, in letters easy to type on a phone. */
+export const code = internalMutation({
+  args: {},
+  handler: async (ctx): Promise<string> => {
+    const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", made = [...crypto.getRandomValues(new Uint8Array(20))].map((b) => letters[b & 31]).join("");
+    await ctx.db.insert("codes", { hash: await sha256(made), until: Date.now() + 15 * 60_000 });
+    return made.match(/.{5}/g)!.join("-");
+  },
+});
+/** Whether it was good. It is not any more. */
+export const spend = internalMutation({
+  args: { hash: v.string() },
+  handler: async (ctx, { hash }) => {
+    const c = (await ctx.db.query("codes").collect()).find((x) => x.hash === hash);
+    if (c) await ctx.db.delete("codes", c._id);
+    return !!c && c.until > Date.now();
+  },
+});
+
 /** The owner's answer. Returns where to send their browser: back to the agent. "wrong key" changes nothing, so they can try again. */
 export async function answer(ctx: ActionCtx, requestId: string, yes: boolean, key: string): Promise<{ go: string } | "wrong key" | "expired"> {
   const userId = await holder();
   if (!userId) return "expired";
-  if (yes && `key_${await sha256(key.trim())}` !== userId) return "wrong key";
+  if (yes && `key_${await sha256(key.trim())}` !== userId) {
+    if (!await asking(ctx, requestId)) return "expired"; // so that no code is spent on it
+    if (!await ctx.runMutation(internal.apply.signin.spend, { hash: await sha256(tidied(key)) })) return "wrong key";
+  }
   const code = randomToken();
   const r = await ctx.runMutation(components.mcp.oauth.decideAuthRequest, { requestId, userId, approved: yes, codeTtlMs: 60_000, ...(yes ? { codeHash: await sha256(code) } : {}) });
   if (r?.kind !== "redirect") return "expired";

@@ -2,7 +2,7 @@
 //
 //   An API key       as many as the applicant allows; dollars are the limit (costs.ts).
 //   A ChatGPT plan   only as many as use quota the owner looks set to leave unused. CodexBar, wherever they run it, sends what is used
-//                    of each window (src/quota.ts), and Secretary goes by its "reserve": the share of the window that has passed less the
+//                    of each window (src/plan.ts), and Secretary goes by its "reserve": the share of the window that has passed less the
 //                    share of quota used. Without a recent reading, one session at a time.
 //
 // Either way, once the model's account says it is at a limit, research pauses and nothing is started for it until the limit should be over.
@@ -10,6 +10,7 @@
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import { signedIn } from "./chatgpt";
+import { keep, lapsed, loginArgs } from "./codex";
 import { httpAction, internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./functions";
 import { limitWords, type Limit } from "./limit";
 import { post, report } from "./lib";
@@ -46,16 +47,21 @@ export function room(reading: Reading | null, now: number, max: number): number 
 
 const latest = (ctx: QueryCtx) => ctx.db.query("quota").first();
 
-/** CodexBar's reading, posted by src/quota.ts with QUOTA_KEY, which opens nothing else. */
+/** What src/plan.ts posts with PLAN_KEY, which opens nothing else: CodexBar's reading, the Codex login (codex.ts), or both. */
 export const receive = httpAction(async (ctx, req) => {
-  if (!process.env.QUOTA_KEY || req.headers.get("authorization") !== `Bearer ${process.env.QUOTA_KEY}`) return new Response("wrong key\n", { status: 401 });
+  if (!process.env.PLAN_KEY || req.headers.get("authorization") !== `Bearer ${process.env.PLAN_KEY}`) return new Response("wrong key\n", { status: 401 });
   const r = await req.json().catch(() => null), n = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
-  const windows = Array.isArray(r?.windows) ? r.windows.slice(0, 4) : [];
+  const windows = Array.isArray(r?.windows) ? r.windows.slice(0, 4) : [], login = r?.login;
+  if (login && !(typeof login.access === "string" && typeof login.account === "string" && n(login.until))) return new Response("not a login\n", { status: 400 });
+  if (login) await ctx.runMutation(internal.shared.quota.saveLogin, { access: login.access, account: login.account, until: login.until });
+  if (login && r.windows === undefined) return new Response("saved\n");
   if (!n(r?.at) || !windows.length || !windows.every((w: any) => n(w?.used) && w.used >= 0 && w.used <= 100 && n(w.minutes) && w.minutes > 0 && n(w.resetsAt)))
     return new Response("not a reading\n", { status: 400 });
   await ctx.runMutation(internal.shared.quota.save, { at: Math.min(r.at, Date.now()), windows: windows.map(({ used, minutes, resetsAt }: Window) => ({ used, minutes, resetsAt })) });
   return new Response("saved\n");
 });
+
+export const saveLogin = internalMutation({ args: loginArgs, handler: keep });
 
 export const save = internalMutation({
   args: { at: v.number(), windows: v.array(v.object({ used: v.number(), minutes: v.number(), resetsAt: v.number() })) },
@@ -66,8 +72,8 @@ export const save = internalMutation({
   },
 });
 
-/** Where src/quota.ts sends them. */
-export const address = internalQuery({ args: {}, handler: async () => `${process.env.CONVEX_SITE_URL}/quota` });
+/** Where src/plan.ts sends them. */
+export const address = internalQuery({ args: {}, handler: async () => `${process.env.CONVEX_SITE_URL}/plan` });
 
 // ---- The limit itself ----
 
@@ -106,6 +112,7 @@ export const works = internalMutation({
 /** How many research sessions may run now, of the `max` the applicant allows. */
 export async function sessionsNow(ctx: QueryCtx, max: number) {
   const p = await paused(ctx);
+  if (await lapsed(ctx)) return 0;
   if (p) return p.over ? Math.min(1, max) : 0; // one goes first, to look
   return await onPlan(ctx) ? room(await latest(ctx), Date.now(), max) : max;
 }
@@ -113,7 +120,7 @@ export async function sessionsNow(ctx: QueryCtx, max: number) {
 /** Which of Secretary's own runs may start: a researcher's trials go on while its session does, but the rest wait while the plan is in deficit. */
 export async function testsNow(ctx: QueryCtx): Promise<"all" | "trials" | "none"> {
   const p = await paused(ctx), now = Date.now();
-  if (p && !p.over) return "none";
+  if ((p && !p.over) || await lapsed(ctx)) return "none";
   const r = await onPlan(ctx) ? await latest(ctx) : null;
   return r && now - r.at < FRESH_MS && r.windows.some((w) => reserve(w, now) < 0) ? "trials" : "all";
 }
@@ -122,6 +129,7 @@ export async function testsNow(ctx: QueryCtx): Promise<"all" | "trials" | "none"
 export async function quotaView(ctx: QueryCtx) {
   const r = await latest(ctx), p = await paused(ctx), now = Date.now(), iso = (at: number) => new Date(at).toISOString();
   return { ...(p ? { paused: { because: p.why, looksAgainAt: iso(p.until) } } : {}),
+    ...(await lapsed(ctx) ? { codexLogin: "ended, or not sent yet: nothing can use the model until the machine it is on sends a new one" } : {}),
     ...(await onPlan(ctx) ? { chatgptPlan: r ? { readAt: iso(r.at), recent: now - r.at < FRESH_MS,
       windows: r.windows.map((w) => ({ hours: Math.round(w.minutes / 60), usedPercent: Math.round(w.used), inReservePercent: Math.round(reserve(w, now)), resetsAt: iso(w.resetsAt) })) }
       : "no reading from CodexBar yet, so one research agent at a time" } : {}) };

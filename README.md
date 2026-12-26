@@ -128,19 +128,19 @@ Each copy works for one person, on their own accounts: your CV and answers stay 
 that can use MCP servers.
 
 **The easiest way is to let a coding agent do it.** Open Claude Code or Codex on your computer and say: "Clone
-github.com/e24z/secretary, read AGENTS.md and set up my own copy." The steps are in [`AGENTS.md`](AGENTS.md), and you can follow them yourself too. You will be asked to sign in,
-make a few accounts and enter their keys. E2B starts you with free credit; the model uses your ChatGPT plan, or charges for what you use.
+github.com/e24z/secretary, read AGENTS.md and set up my own copy." The steps are in [`AGENTS.md`](AGENTS.md), and you can follow them yourself too. An agent with a machine of its own can do it too, and your
+part works from a phone. You will be asked to sign in, make a few accounts, and enter a key on a page of your own copy, never in the chat. E2B starts you with free credit; the model uses your ChatGPT plan, or charges for what you use.
 
 It starts with a repository of your own, because Secretary runs `workspace/` from your `main`, and each form that fails becomes an
 issue there. Keep it private unless you want people to see it working. If it is public, the issue for a form you are applying
 on leaves out the employer. Issue titles, comments, and code to be evaluated are refused if they give its address, but nothing checks
 everything the research agent writes, so a name can still slip through.
 
-The model can be your ChatGPT plan (Plus or Pro), by signing in with ChatGPT, or any endpoint that speaks OpenAI's Responses API, with a key.
+The model can be your ChatGPT plan (Plus or Pro), through a Codex login or Sign in with ChatGPT, or any endpoint that speaks OpenAI's Responses API, with a key.
 On a plan, research uses only quota you look set to leave unused, if you let [CodexBar](https://github.com/steipete/CodexBar) say how much that is; `AGENTS.md` has both. The names of the models that read, fill
 and research are in `workspace/config.json`.
 
-The research agent is off until you make it a GitHub App of its own on your copy, so that it can open pull requests. It is never given your
+The research agent is off until you turn it on. It opens pull requests through a GitHub App of your own. It is never given your
 answers or files; it works on public forms with invented applicants.
 
 ### Connect your agent
@@ -157,8 +157,8 @@ npx convex run apply/mcp:address
 - **Claude Code**: `claude mcp add --transport http secretary <address>`, then `/mcp` inside it to sign in.
 - **Codex**: `codex mcp add secretary --url <address>`, then `codex mcp login secretary`.
 
-The agent then opens a page of your own Secretary that asks whether to let it in. Paste your key there to prove the copy is yours; this
-copies it on a Mac: `npx convex env get MCP_KEY | pbcopy`. The agent never sees the key. A program that can't sign in can send the key
+The agent then opens a page of your own Secretary that asks whether to let it in. Enter a one-time code there to prove the copy is yours:
+`npm run connect`, in your copy's folder, prints one. Your key works there too. A program that can't sign in can send the key
 as a bearer token.
 
 Your key is a password: whoever has it can read your answers and start fills. Setting a new one disconnects every agent:

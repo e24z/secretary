@@ -13,6 +13,7 @@ import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, type MutationCtx, type QueryCtx } from "../shared/functions";
 import { limitWords } from "../shared/limit";
 import { onPlan, pause, paused, sessionsNow } from "../shared/quota";
+import { researches } from "../shared/repo";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { byNeed, isPrivate } from "./incidents";
@@ -101,7 +102,7 @@ export const repairs = internalQuery({
     const closed = (await ctx.db.query("incidents").withIndex("by_status", (q) => q.eq("status", "closed")).order("desc").take(50)).filter((i) => (i.closedAt ?? 0) > Date.now() - 7 * 86_400_000);
     const working = await running(ctx), max = await sessionLimit(ctx), left = await researchLeft(ctx), held = await paused(ctx), room = await sessionsNow(ctx, max);
     return { open, closedThisWeek: await Promise.all(closed.map(async (i) => ({ ...await what(i), at: when(i.closedAt!), because: i.resolution ?? null }))),
-      agents: { working: working.length, mostAtOnce: max, startByThemselves: !process.env.RESEARCHER_APP_KEY ? "no: the research agent is not set up" : max === 0 ? "no: they are set to 0"
+      agents: { working: working.length, mostAtOnce: max, startByThemselves: !researches() ? "no: the research agent is not set up" : max === 0 ? "no: they are set to 0"
         : left < WORTHWHILE_USD ? "not until some of the day's spending limit is free again" : held ? `not now: ${held.why}; Secretary looks again by itself at ${when(held.until)}`
         : room === 0 ? "not now: the ChatGPT plan has too little quota to spare; get_spending shows it" : "yes, when something breaks" } };
   },
@@ -271,6 +272,6 @@ export const tidy = internalMutation({
     }
     for (const i of await ctx.db.query("incidents").withIndex("by_status", (q) => q.eq("status", "open")).collect())
       if (i.restUntil !== undefined && i.restUntil <= Date.now()) await ctx.db.patch("incidents", i._id, { restUntil: undefined });
-    if (process.env.SECRETARY_IMAGE && process.env.RESEARCHER_APP_KEY) { const max = await sessionsNow(ctx, await sessionLimit(ctx)); while (await start(ctx, max)); }
+    if (process.env.SECRETARY_IMAGE && researches()) { const max = await sessionsNow(ctx, await sessionLimit(ctx)); while (await start(ctx, max)); }
   },
 });

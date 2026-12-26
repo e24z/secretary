@@ -8,4 +8,6 @@ crons.interval("queued runs", { minutes: 1 }, internal.shared.runs.launch);
 crons.interval("the base branch and the incidents' issues", { minutes: 1 }, internal.improve.issues.sync);
 crons.interval("sessions and rested incidents", { minutes: 1 }, internal.improve.research.tidy);
 crons.interval("the ChatGPT sign-in", { minutes: 1 }, internal.shared.chatgpt.tidy);
+crons.interval("the Codex login", { minutes: 1 }, internal.shared.codex.tidy);
+crons.interval("setup links and codes", { minutes: 1 }, internal.shared.setup.tidy);
 export default crons;

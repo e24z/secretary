@@ -4,7 +4,8 @@
 //   Applying               forms, observations, applications, runs
 //   Getting better         incidents, research, evaluations, testPackets, base, thread, reports
 //   What it all cost       costs
-//   The model's account    chatgpt, quota, pause
+//   The model's account    chatgpt, codex, quota, pause
+//   Setting up             setup, codes
 //
 // Convex adds _id and _creationTime to every row. v.optional means a row may be without it; v.id("runs") points at a row of runs.
 import { defineSchema, defineTable } from "convex/server";
@@ -293,6 +294,14 @@ export default defineSchema({
     ended: v.optional(v.string()), // why OpenAI no longer accepts it: they have to sign in again
   }),
 
+  // The Codex login in use instead, as the machine it was made on last sent it (shared/codex.ts). One row, there once they choose it.
+  codex: defineTable({
+    access: v.optional(v.string()),
+    account: v.optional(v.string()),
+    until: v.optional(v.number()), // when it ends
+    told: v.optional(v.boolean()), // that it ended
+  }),
+
   // What is used of a ChatGPT plan, as CodexBar last said (shared/quota.ts). One row.
   quota: defineTable({
     at: v.number(),
@@ -305,4 +314,18 @@ export default defineSchema({
     until: v.number(), // when to look again
     tries: v.number(),
   }),
+
+  // ---- Setting up ----
+
+  // The page where the owner enters keys, while it is open (shared/setup.ts). One row.
+  setup: defineTable({
+    link: v.string(), // the hash of what its address ends in
+    until: v.number(),
+    wants: v.array(v.string()),
+    got: v.record(v.string(), v.string()), // only until src/keys.ts has put them where they belong
+    state: v.string(), // for GitHub to give back
+  }),
+
+  // One-time codes that let one agent in, in place of MCP_KEY (apply/signin.ts).
+  codes: defineTable({ hash: v.string(), until: v.number() }),
 });

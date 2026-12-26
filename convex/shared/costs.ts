@@ -6,6 +6,7 @@ import { v } from "convex/values";
 import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./functions";
 import type { Doc } from "../_generated/dataModel";
 import { boxUsd, modelUsd } from "./prices";
+import { researches } from "./repo";
 import { onPlan, quotaView, sessionsNow } from "./quota";
 
 const plan = async (ctx: QueryCtx) => await onPlan(ctx) ? { plan: true } : {};
@@ -34,7 +35,7 @@ export async function ofSession(ctx: MutationCtx, s: Doc<"research">) {
 /** How many research sessions may run at once: the applicant's agent sets it (save_settings), and 0 stops new ones. */
 export const sessionLimit = async (ctx: QueryCtx) => (await ctx.db.query("applicant").unique())?.settings?.agents ?? 3;
 /** Whether Secretary works on itself: it has its GitHub App, and its sessions aren't set to none. */
-export const researchOn = async (ctx: QueryCtx) => !!process.env.RESEARCHER_APP_KEY && await sessionLimit(ctx) > 0;
+export const researchOn = async (ctx: QueryCtx) => researches() && await sessionLimit(ctx) > 0;
 const dayLimit = () => Number(process.env.RESEARCH_DAY_USD ?? 10);
 
 /** What Secretary may still spend on getting better (RESEARCH_DAY_USD in any 24 hours): sessions, their runs and boxes, and
