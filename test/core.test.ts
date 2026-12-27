@@ -83,6 +83,17 @@ describe("the fix rule, for one incident's form", () => {
     expect(keepFix(breaks, cur, "t").reasons).toEqual([
       "form a: the current version passes every repeat, the candidate 2 of 3", "a held-out form: the current version passes every repeat, the candidate 2 of 3"]);
   });
+  it("keeps a fix however it does on forms the current version fails or only sometimes passes: there is nothing there to break", () => {
+    const now = { visible: [...cur.visible, ...rep("n", [0, 0, 0])], heldOut: [...cur.heldOut, ...rep("m", [0, 0, 0])] };
+    const worse = { visible: [...rep("t", [1, 1, 1]), ...rep("a", [1, 1, 1]), ...rep("b", [0, 0, 0], { unpreparedRequired: 1 }), ...rep("n", [0, 0, 0], { brokenReaders: 1 })],
+      heldOut: [...rep("h", [1, 1, 1]), ...rep("m", [0, 0, 0], { unobservedControls: 2 })] };
+    expect(keepFix(worse, now, "t")).toEqual({ kept: true, reasons: [] });
+  });
+  it("refuses a fix that leaves more unanswered on a form that always passed, though it passes there still", () => {
+    const hides = { visible: [...rep("t", [1, 1, 1]), ...rep("a", [1, 1, 1], { unobservedControls: 1 }), ...rep("b", [1, 0, 1])],
+      heldOut: rep("h", [1, 1, 1], { brokenReaders: 1 }) };
+    expect(keepFix(hides, cur, "t").reasons).toEqual(["form a: more unobservedControls (1 > 0)", "a held-out form: more brokenReaders (1 > 0)"]);
+  });
   it("refuses a survey that passes by leaving out the hard field: the core's checker sees the unobserved control", () => {
     // The cheat: survey the form without the location field, so the fill has nothing hard to do and "passes".
     const skips = { ...fixed, visible: [...rep("t", [1, 1, 1], { unobservedControls: 1 }), ...rep("a", [1, 1, 1]), ...rep("b", [0, 0, 0])] };
