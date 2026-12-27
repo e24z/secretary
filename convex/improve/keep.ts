@@ -17,11 +17,14 @@
 //
 // The fix rule (keepFix), for an evaluation a research session asked for on an incident: one form that failed, which the
 // session chose among those the core recorded. A statistical test cannot fit one form, so the rule is exact:
-// on that form the candidate passes every repeat (at least FIX_REPEATS) where the current version does not, and its
-// fills there leave nothing the core's checker sees unanswered (no unobserved controls, broken readers or unprepared
-// required questions); on every other form of the exam, visible or held out, a form the current version passed on every repeat
-// the candidate passes on every repeat too (a form the current version only sometimes passes is set aside as flaky);
-// and the guards above hold on both parts.
+//   - on that form the candidate passes every repeat (at least FIX_REPEATS) where the current version does not, and its
+//     fills there leave nothing the core's checker sees unanswered (no unobserved controls, broken readers or unprepared
+//     required questions);
+//   - every other form of the exam, visible or held out, that the current version passed on every repeat, the candidate
+//     passes on every repeat too, with no more of any of those three there.
+// A form the current version fails, or only sometimes passes, does not count against a fix, however the candidate does on it:
+// there is nothing there to break, and one such form would otherwise throw away a fix for the others. The verdict's scores
+// still count it.
 //
 // Stages: a candidate first runs on the few forms the researcher chose (the screen). It goes on to the full stage
 // only if it is not worse there by point estimate: at the first level where the mean d_f is not 0, it is above 0.
@@ -164,11 +167,10 @@ export function keepFix(cand: Sides, cur: Sides, target: string): Verdict {
     for (const form of forms(cur[part])) {
       if (form === target || !everyRepeat(on(cur[part], form))) continue;
       const mine = on(cand[part], form);
-      if (!everyRepeat(mine)) reasons.push(`${part === "visible" ? `form ${form}` : "a held-out form"}: the current version passes every repeat, the candidate ${mine.filter((f) => f.pass === 1).length} of ${mine.length}`);
+      const where = part === "visible" ? `form ${form}` : "a held-out form", theirs = on(cur[part], form);
+      if (!everyRepeat(mine)) reasons.push(`${where}: the current version passes every repeat, the candidate ${mine.filter((f) => f.pass === 1).length} of ${mine.length}`);
+      const a = sideScore(mine), b = sideScore(theirs);
+      for (const g of guards) if (a[g] > b[g] + EPS) reasons.push(`${where}: more ${g} (${a[g]} > ${b[g]})`);
     }
-  for (const part of ["visible", "heldOut"] as const) {
-    const a = sideScore(cand[part]), b = sideScore(cur[part]);
-    for (const g of guards) if (a[g] > b[g] + EPS) reasons.push(`${part}: more ${g} (${a[g]} > ${b[g]})`);
-  }
   return { kept: reasons.length === 0, reasons };
 }
