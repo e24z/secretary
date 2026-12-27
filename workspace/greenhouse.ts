@@ -8,12 +8,38 @@ export function isGreenhouseJobBoard(url: string): boolean {
 const CITY = "#candidate-location";
 const uploadGroup = (id: string) => `.file-upload[aria-labelledby="upload-label-${id}"]`;
 
+/** Find the site's built-in phone pair, not a custom question about phone or country. */
+export async function greenhousePhoneQuestions(page: Page, questions: Question[]) {
+  const questionAt = (locator: string, kind: Question["kind"]) => questions.find(q =>
+    q.locator === locator && q.kind === kind && !q.frame && !q.multiple && !q.revealedBy?.key);
+  const phone = questionAt("#phone", "text");
+  const country = questionAt("#country", "select");
+  if (!phone || !country) return null;
+  const widget = page.locator("form#application-form.application--form fieldset.phone-input").filter({
+    has: page.locator(".phone-input__country input#country.select__input[role=combobox]"),
+  });
+  if (await widget.count() !== 1 || !await widget.locator("input#phone").isVisible() ||
+      !await widget.locator("#country").isVisible()) return null;
+  return { phone, country };
+}
+
+// Reselecting the country can insert spaces or punctuation. Preserve every national digit, including leading zeroes.
+const nationalPhoneReader = `const field = page.locator('#phone');
+return await field.isVisible() ? (await field.inputValue()).replace(/[\\s().-]/g, '') : null;`;
+export function nationalPhoneQuestion(q: Question): Question {
+  if (q.reader === nationalPhoneReader) return q;
+  return { ...q, label: `${q.label} — enter the national number as digits only (no + or country calling code; include the domestic prefix if used)`,
+    reader: nationalPhoneReader };
+}
+
 export const greenhouseSurveyBrief = `
 On a Greenhouse job board:
 - If #candidate-location is shown, it is a city autocomplete, not a finite select. Record it with key
   location_city, locator #candidate-location and kind text (no options). Probe with a sample city and commit a
   result to learn its full label and to exercise the page's lookup requests. Don't use typed search text as a read.
   Keep the original question label; the survey tool will add applicant-facing instructions.
+- For the built-in phone widget, record the country select (locator #country) and national number
+  (locator #phone) separately. The survey tool will add applicant-facing instructions for the number.
 - For a .file-upload group, record a single file question (not a separate one for the alternative manual entry).
   Use the exact native input ID as locator (e.g. #resume or #cover_letter). When the page uploads attachments,
   exercise the native attachment path with a harmless test file, wait for the UI to confirm it, then remove it.
@@ -26,7 +52,8 @@ On a Greenhouse job board:
   its own listbox and click the option matching the packet's full location label. If needed, refine the search
   with the supplied region or country. Do not guess if the location is ambiguous. Verify the committed label in
   the enclosing .select__control .select__single-value, not the query in the input.
-- If the packet specifies both phone country and phone, select the country before filling the number.
+- If you are handling both country and phone, select the country, enter the number, then verify both.
+  The number can automatically change the country. If it does, reselect the exact country and check the digits again.
 - Attach documents via setInputFiles on the native input within the question's .file-upload group. Wait for the
   upload progress to finish and the group to show the attached filename before handing over. Do not use the
   manual text box or cloud pickers for a packet document.
@@ -34,8 +61,10 @@ On a Greenhouse job board:
 
 /** Adapt widgets whose UI state isn't captured by a plain input reader. Other questions stay agent-defined. */
 export async function adaptGreenhouseQuestions(page: Page, questions: Question[]): Promise<Question[]> {
+  const phonePair = await greenhousePhoneQuestions(page, questions);
   return Promise.all(questions.map(async (q) => {
     if (q.frame) return q;
+    if (q === phonePair?.phone) return nationalPhoneQuestion(q);
     if (q.locator === CITY && await page.locator(`input${CITY}[role=combobox]`).count() === 1) {
       const { options: _, ...text } = q;
       return { ...text, kind: "text", multiple: false,

@@ -5,8 +5,8 @@ import { test } from "node:test";
 import { chromium, type Page } from "playwright-core";
 import { check, runReaders } from "../src/checker";
 import { observationProblems } from "../convex/shared/types";
-import { adaptGreenhouseQuestions, observeGreenhouseAttachments } from "./greenhouse";
-import { fillGreenhouseForm, surveyGreenhouseForm } from "./greenhouse-form";
+import { adaptGreenhouseQuestions, greenhousePhoneQuestions, observeGreenhouseAttachments } from "./greenhouse";
+import { fillGreenhouseForm, fillGreenhousePhonePair, surveyGreenhouseForm } from "./greenhouse-form";
 import type { Question } from "./readers";
 
 async function withPage(run: (page: Page) => Promise<void>) {
@@ -140,7 +140,7 @@ const flatForm = `
     phone.value = phone.value.replace(/^([0-9]{3})([0-9]{4})$/, '$1-$2');
     commit(country, '<i class="iti__flag iti__us"></i>+1');
   });
-  city.addEventListener('keyup', () => {
+  city?.addEventListener('keyup', () => {
     const query = city.value;
     if (!query) return;
     setTimeout(() => {
@@ -169,6 +169,35 @@ test('Greenhouse surveys a flat form and fills the scoped city and country after
   assert.equal(result.unobservedControls, 0);
   assert.equal(result.unpreparedRequired, 0);
   assert.equal(await page.locator('#phone').inputValue(), '555-0100');
+  assert.equal(await page.evaluate('window.submitted'), false);
+}));
+
+test('Greenhouse can hand off just the phone pair on a form with checkboxes and no city', () => withPage(async page => {
+  await page.setContent(flatForm);
+  const surveyed = await surveyGreenhouseForm(page);
+  assert.ok(surveyed);
+  const checkbox: Question = { key: 'other', kind: 'choice', label: 'Other', required: false,
+    locator: '#other', options: ['Other'], reader: `return await page.locator('#other').isChecked() ? 'Other' : '';` };
+  const questions = surveyed.filter(q => q.key.startsWith('phone')).map(q => ({
+    ...q, frame: '', multiple: false, revealedBy: { key: '', values: [] },
+    ...(q.key === 'phone' ? { label: 'Phone', reader: `return page.locator('#phone').inputValue();` } : {}),
+  })).concat([{ ...checkbox, frame: '', multiple: false, revealedBy: { key: '', values: [] } }]);
+  await page.setContent(flatForm
+    .replace(/<label for="candidate-location">.*?<\/div><\/div>/s, '')
+    .replace('<textarea id="optional"></textarea>', '<label><input id="other" type="checkbox">Other</label>'));
+  const adapted = await adaptGreenhouseQuestions(page, questions);
+  assert.match(adapted.find(q => q.key === 'phone')!.label, /national number as digits only/);
+  assert.deepEqual(await adaptGreenhouseQuestions(page, adapted), adapted);
+  const pair = await greenhousePhoneQuestions(page, adapted);
+  assert.ok(pair);
+  const packet = { phone: '0550100', phone_country: 'Canada +1' };
+  const before = await runReaders(page, adapted);
+  assert.equal(await fillGreenhouseForm(page, adapted, packet, {}), null);
+  assert.deepEqual(await fillGreenhousePhonePair(page, pair, packet), []);
+  assert.equal(await page.locator('#phone').inputValue(), '055-0100');
+  assert.deepEqual((await check(page, adapted, packet, before)).statuses,
+    { phone_country: 'match', phone: 'match', other: 'unchanged' });
+  assert.equal((await check(page, questions, packet, before)).statuses.phone, 'mismatch');
   assert.equal(await page.evaluate('window.submitted'), false);
 }));
 

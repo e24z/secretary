@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import type { Locator, Page } from "playwright-core";
-import { adaptGreenhouseQuestions, observeGreenhouseAttachments } from "./greenhouse";
+import { adaptGreenhouseQuestions, nationalPhoneQuestion, observeGreenhouseAttachments } from "./greenhouse";
 import { runReader, type Question } from "./readers";
 
 const SHORT = 5_000;
@@ -104,10 +104,6 @@ async function choose(page: Page, id: string, value: string) {
 
 const textReader = (locator: string) => `const field = page.locator(${JSON.stringify(locator)});
 return await field.isVisible() ? await field.inputValue() : null;`;
-// Greenhouse's phone widget can insert spaces or punctuation after the number or country changes.
-// Compare the national digits, not the widget's choice of display format.
-const phoneReader = `const field = page.locator('#phone');
-return await field.isVisible() ? (await field.inputValue()).replace(/[^0-9]/g, '') : null;`;
 const selectReader = (id: string) => `const field = page.locator('#${id}');
 if (!(await field.isVisible())) return null;
 return field.evaluate(e => e.closest('.select__control')?.querySelector('.select__single-value')?.textContent?.trim() ?? '');`;
@@ -148,9 +144,9 @@ export async function surveyGreenhouseForm(page: Page): Promise<Question[] | nul
     const locator = selector(field);
     const { id, label, kind, required } = field;
     const read = kind === 'select' ? await selectQuestion(page, field) :
-      { reader: kind === 'file' ? `return readFiles(page.locator('#${id}'));` : id === PHONE ? phoneReader : textReader(locator) };
-    const wording = id === PHONE ? `${label} — enter the national number as digits only (no + or country calling code; include the domestic prefix if used)` : label;
-    questions.push({ key: keys[id] ?? id, label: wording, kind, required, locator, ...read });
+      { reader: kind === 'file' ? `return readFiles(page.locator('#${id}'));` : textReader(locator) };
+    const question = { key: keys[id] ?? id, label, kind, required, locator, ...read };
+    questions.push(id === PHONE ? nationalPhoneQuestion(question) : question);
   }
   const sample = await cityOptions(page, 'Reykjavík');
   await sample.click({ timeout: LOOKUP });
@@ -178,9 +174,21 @@ const matches = async (page: Page, q: Question, want: unknown) => {
 async function fillPhone(page: Page, phone: Question | undefined, country: Question | undefined, packet: Record<string, unknown>) {
   const number = phone && packet[phone.key];
   const label = country && packet[country.key];
-  if (typeof label === 'string') await choose(page, COUNTRY, label);
-  if (typeof number === 'string') await input(page, PHONE).fill(number, { timeout: SHORT });
   if (country && typeof label === 'string' && !await matches(page, country, label)) await choose(page, COUNTRY, label);
+  if (phone && typeof number === 'string' && !await matches(page, phone, number)) await input(page, PHONE).fill(number, { timeout: SHORT });
+  if (country && typeof label === 'string' && !await matches(page, country, label)) await choose(page, COUNTRY, label);
+}
+
+/** Finish just the phone widget when the agent handles the rest of the form. */
+export async function fillGreenhousePhonePair(page: Page, { phone, country }: { phone: Question; country: Question },
+    packet: Record<string, unknown>) {
+  await fillPhone(page, phone, country, packet).catch(() => {});
+  const unfilled: { key: string; reason: string }[] = [];
+  for (const q of [phone, country]) {
+    if (!await matches(page, q, packet[q.key]))
+      unfilled.push({ key: q.key, reason: 'The phone widget did not keep the requested value.' });
+  }
+  return unfilled;
 }
 
 export async function fillGreenhouseForm(page: Page, questions: Question[], packet: Record<string, unknown>, files: Record<string, string>) {
