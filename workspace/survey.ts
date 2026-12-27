@@ -5,6 +5,7 @@ import { runReader, type Question } from "./readers";
 import { finishTool, frontPage, runAgent } from "./agent";
 import { adaptGreenhouseQuestions, greenhouseSurveyBrief, isGreenhouseJobBoard } from "./greenhouse";
 import { surveyGreenhouseForm } from "./greenhouse-form";
+import { adaptLeverQuestions, isLeverJobBoard, leverSurveyBrief } from "./lever";
 import { adaptWorkablePhone, isWorkableJobBoard, surveyWorkableProfile } from "./workable";
 
 export const brief = `You are the surveyor. You find out everything a job application form asks.
@@ -53,6 +54,7 @@ export async function survey(job: { url: string }, config: { model: string; reas
     if (questions && !(await checkQuestions(questions)).length) return { questions };
   }
   const workable = isWorkableJobBoard(job.url);
+  const lever = isLeverJobBoard(job.url);
   const profile = workable ? await surveyWorkableProfile(await frontPage()).catch(() => []) : [];
   const profileKeys = new Set(profile.map(q => q.key));
   const experience = profileKeys.has("experience_title");
@@ -75,13 +77,14 @@ export async function survey(job: { url: string }, config: { model: string; reas
         const other = adapted.filter((q: Question) => !profileKeys.has(q.key) && !(experience && q.key === "experience_current"));
         adapted = [...await adaptWorkablePhone(await frontPage(), other), ...profile];
       }
+      if (lever && adapted) adapted = await adaptLeverQuestions(await frontPage(), adapted);
       const problems = await checkQuestions(adapted);
       if (problems.length) return `Not finished. Fix these, then call finish again with the full question list:\n${problems.join("\n")}`;
       result = { questions: adapted };
       return null;
     });
   await runAgent({ ...config, cwd, skills: `${import.meta.dirname}/skills`, browser: true, tools: [finish.tool],
-    prompt: `${brief}${greenhouse ? greenhouseSurveyBrief : ""}${knownSections ? `\nThe standard Workable ${knownSections} editors have already been surveyed by code. Do not open or record those specific editors; survey every other question as usual.` : ""}\n\nTask: survey the form at ${job.url}, open in the browser.` }, finish.done);
+    prompt: `${brief}${greenhouse ? greenhouseSurveyBrief : lever ? leverSurveyBrief : ""}${knownSections ? `\nThe standard Workable ${knownSections} editors have already been surveyed by code. Do not open or record those specific editors; survey every other question as usual.` : ""}\n\nTask: survey the form at ${job.url}, open in the browser.` }, finish.done);
   if (!finish.done()) throw new Error("the surveyor stopped without finishing");
   return result;
 }
