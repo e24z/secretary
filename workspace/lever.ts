@@ -5,7 +5,7 @@ const input = 'input#location-input.location-input[name="location"]';
 const selected = 'input#selected-location[type="hidden"][name="selectedLocation"]';
 const options = ".dropdown-results .dropdown-location";
 const working = ".resume-upload-working";
-const fullLabel = " — enter the full label from the location suggestions, including any region and country code";
+const fullLabel = " — copy the complete location suggestion as shown, including all regions and the three-letter country code (e.g. Seattle, WA, USA)";
 
 export function isLeverJobBoard(url: string): boolean {
   return /^jobs(\.eu)?\.lever\.co$/.test(new URL(url).hostname);
@@ -94,7 +94,7 @@ export async function fillLeverLocation(page: Page, question: Question, answer: 
     await visible.first().or(group.locator(".dropdown-no-results:visible")).waitFor({ timeout: 2_000 });
     const labels = await visible.allTextContents();
     const matches = labels.filter(label => normalize(label) === normalize(want));
-    if (matches.length !== 1) return "No unique location suggestion matched the full answer.";
+    if (matches.length !== 1) return "No unique location suggestion matched the full answer. Use the complete label as shown, including the three-letter country code.";
     const choice = visible.and(group.getByText(matches[0], { exact: true }));
     await choice.click({ timeout: 2_000 });
     await field.blur();

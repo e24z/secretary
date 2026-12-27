@@ -68,7 +68,7 @@ async function withPage(run: (page: Page) => Promise<void>, suggestions = [label
 
 test("the Lever reader only recognizes the site's committed location", () => withPage(async page => {
   const questions = await adaptLeverQuestions(page, [question]);
-  assert.match(questions[0].label, /full label from the location suggestions/);
+  assert.match(questions[0].label, /complete location suggestion.*three-letter country code/);
   assert.equal(questions[0].kind, "text");
   assert.equal(questions[0].key, question.key);
   const field = page.locator(question.locator);
