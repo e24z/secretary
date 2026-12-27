@@ -6,7 +6,10 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "image": "node --import tsx src/image.ts"
+    "image": "node --import tsx src/image.ts",
+    "plan": "node --import tsx src/plan.ts",
+    "setup": "node --import tsx src/setup.ts",
+    "connect": "node --import tsx src/connect.ts"
   },
   "dependencies": {
     "@convex-dev/mcp": "^0.1.0",
@@ -19,6 +22,7 @@
     "e2b": "^2.68.0",
     "jose": "^6.3.1",
     "marked": "^15.0.12",
+    "modal": "^0.12.1",
     "openai": "^7.74.0",
     "pdf-lib": "^1.17.1",
     "playwright-core": "^1.66.0",

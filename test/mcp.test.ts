@@ -11,6 +11,7 @@ import { api, internal } from "../convex/_generated/api";
 import type { MutationCtx } from "../convex/shared/functions";
 import schema from "../convex/schema";
 import { publish } from "../convex/apply/events";
+import { sha256 } from "../convex/shared/lib";
 
 const modules = import.meta.glob("../convex/**/*.*s");
 beforeEach(() => { vi.stubEnv("MCP_KEY", "mcp-key"); });
@@ -48,7 +49,7 @@ it("keeps the applicant's profile, and tracks an application", async () => {
 
 it("starts with nothing about the applicant, keeps one row of it, and gives a PDF it makes by link", async () => {
   const { t, connect } = world(), call = await connect();
-  expect(JSON.parse((await call("get_profile")).text)).toEqual({ profile: {}, settings: { tailor: null, agents: null, github: false } });
+  expect(JSON.parse((await call("get_profile")).text)).toEqual({ profile: {}, settings: { tailor: null, agents: null, keep: null, keepWeek: null, github: false } });
   await call("save_settings", { tailor: true });
   await call("save_profile", { facts: { name: "Ada" } });
   const made = await call("make_document", { name: "CV", markdown: "# Ada" });
@@ -132,6 +133,20 @@ describe("signing in", () => {
     await first.finishAuth(yes.searchParams);
     expect(await tools()).toBeGreaterThan(10);
     expect(JSON.stringify(kept.tokens)).not.toContain("mcp-key");
+  });
+
+  it("takes a one-time code in place of the key, once and for 15 minutes", async () => {
+    const { t, say, first, tools } = await agent(), code = await t.mutation(internal.apply.signin.code, {});
+    expect(code).toMatch(/^([A-Z2-7]{5}-){3}[A-Z2-7]{5}$/);
+    expect(JSON.stringify(await t.run((ctx) => ctx.db.query("codes").collect()))).not.toContain(code.replaceAll("-", ""));
+    expect((await say({ say: "yes", key: "AAAAA-AAAAA-AAAAA-AAAAA" })).status).toBe(403);
+    await first.finishAuth(new URL((await say({ say: "yes", key: ` ${code.toLowerCase().replaceAll("-", " ")}` })).headers.get("location")!).searchParams);
+    expect(await tools()).toBeGreaterThan(10);
+    const spend = async (c: string) => t.mutation(internal.apply.signin.spend, { hash: await sha256(c.replaceAll("-", "")) });
+    expect(await spend(code)).toBe(false);
+    const late = await t.mutation(internal.apply.signin.code, {});
+    await t.run(async (ctx) => { for (const c of await ctx.db.query("codes").collect()) await ctx.db.patch("codes", c._id, { until: Date.now() - 1 }); });
+    expect(await spend(late)).toBe(false);
   });
 
   it("is over for every agent when the key changes", async () => {

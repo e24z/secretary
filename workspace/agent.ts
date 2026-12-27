@@ -58,7 +58,7 @@ export async function runAgent(o: AgentOptions, isDone: () => boolean): Promise<
   await mkdir(agentDir, { recursive: true });
   await writeFile(join(agentDir, "models.json"), JSON.stringify({ providers: { inference: {
     baseUrl: process.env.INFERENCE_BASE_URL, apiKey: "$INFERENCE_API_KEY", api: "openai-responses",
-    models: [{ id: o.model, reasoning: true, input: ["text", "image"] }] } } }));
+    models: [{ id: o.model, reasoning: true, input: ["text", "image"], compat: { supportsMaxOutputTokens: false } }] } } })); // a ChatGPT plan refuses that field
   const modelRuntime = await ModelRuntime.create({ modelsPath: join(agentDir, "models.json"), authPath: join(agentDir, "auth.json") });
   const configured = modelRuntime.getModel("inference", o.model);
   if (!configured) throw new Error(`model ${o.model} is not configured`);

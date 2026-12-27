@@ -10,6 +10,7 @@
 
 import type * as apply_applicant from "../apply/applicant.js";
 import type * as apply_application from "../apply/application.js";
+import type * as apply_connect from "../apply/connect.js";
 import type * as apply_documents from "../apply/documents.js";
 import type * as apply_events from "../apply/events.js";
 import type * as apply_machines from "../apply/machines.js";
@@ -31,15 +32,20 @@ import type * as improve_researcher from "../improve/researcher.js";
 import type * as improve_testdata from "../improve/testdata.js";
 import type * as improve_testfill from "../improve/testfill.js";
 import type * as shared_boxes from "../shared/boxes.js";
+import type * as shared_codex from "../shared/codex.js";
 import type * as shared_costs from "../shared/costs.js";
 import type * as shared_forms from "../shared/forms.js";
 import type * as shared_functions from "../shared/functions.js";
 import type * as shared_lib from "../shared/lib.js";
+import type * as shared_limit from "../shared/limit.js";
 import type * as shared_packet from "../shared/packet.js";
+import type * as shared_page from "../shared/page.js";
 import type * as shared_prices from "../shared/prices.js";
+import type * as shared_quota from "../shared/quota.js";
 import type * as shared_reach from "../shared/reach.js";
 import type * as shared_repo from "../shared/repo.js";
 import type * as shared_runs from "../shared/runs.js";
+import type * as shared_setup from "../shared/setup.js";
 import type * as shared_token from "../shared/token.js";
 import type * as shared_types from "../shared/types.js";
 
@@ -52,6 +58,7 @@ import type {
 declare const fullApi: ApiFromModules<{
   "apply/applicant": typeof apply_applicant;
   "apply/application": typeof apply_application;
+  "apply/connect": typeof apply_connect;
   "apply/documents": typeof apply_documents;
   "apply/events": typeof apply_events;
   "apply/machines": typeof apply_machines;
@@ -73,15 +80,20 @@ declare const fullApi: ApiFromModules<{
   "improve/testdata": typeof improve_testdata;
   "improve/testfill": typeof improve_testfill;
   "shared/boxes": typeof shared_boxes;
+  "shared/codex": typeof shared_codex;
   "shared/costs": typeof shared_costs;
   "shared/forms": typeof shared_forms;
   "shared/functions": typeof shared_functions;
   "shared/lib": typeof shared_lib;
+  "shared/limit": typeof shared_limit;
   "shared/packet": typeof shared_packet;
+  "shared/page": typeof shared_page;
   "shared/prices": typeof shared_prices;
+  "shared/quota": typeof shared_quota;
   "shared/reach": typeof shared_reach;
   "shared/repo": typeof shared_repo;
   "shared/runs": typeof shared_runs;
+  "shared/setup": typeof shared_setup;
   "shared/token": typeof shared_token;
   "shared/types": typeof shared_types;
 }>;

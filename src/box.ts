@@ -1,9 +1,9 @@
 // How a box starts the researcher's code. As the user `agent`, with only the environment given here, so it
 // cannot read the box's secrets, which root holds. The model's key is not in the box at all, and what the box may reach
-// is not decided here: both are E2B's network rules (convex/shared/boxes.ts).
+// is not decided here: both are the network rules of Modal or E2B (convex/shared/boxes.ts).
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 
-// The certificates a box trusts, E2B's among them, so that it can add the key to requests to the model.
+// The certificates a box trusts, Modal's or E2B's among them, so that it can add the key to requests to the model.
 const PASSED = ["PATH", "INFERENCE_BASE_URL", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE"];
 
 /** Run a TypeScript program as the researcher's code, in a folder that becomes its own. (AGENT_USER is unset in tests.) */

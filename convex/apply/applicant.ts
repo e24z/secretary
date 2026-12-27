@@ -3,6 +3,8 @@
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "../shared/functions";
 import type { Doc, Id } from "../_generated/dataModel";
+import { lapsed } from "../shared/codex";
+import { held } from "../shared/quota";
 import { currentVersion, queueRun, randomToken, surveyPending } from "../shared/lib";
 import { readsGithub } from "./projects";
 import { fillProblem, incidentOf } from "../improve/incidents";
@@ -45,10 +47,14 @@ async function standing(ctx: QueryCtx, a: Doc<"applications">): Promise<{ waitin
   const stage = a.state.kind;
   if (stage === "applied") return { waitingFor: "no one", next: "submitted" };
   if (stage === "closed") return { waitingFor: "no one", next: "the listing has closed" };
+  const wait = await held(ctx), ended = await lapsed(ctx), waits = (r?: Doc<"runs"> | null) => !!wait && !!r?.waits;
+  if (stage === "observing" && wait && (await ctx.db.query("runs").withIndex("by_status", (q) => q.eq("status", "queued")).collect()).some((r) => r.formId === a.formId && (waits(r) || ended)))
+    return { waitingFor: "secretary", next: `it reads the form as soon as it can: ${wait}` };
   if (stage === "observing") return { waitingFor: "secretary", next: await incidentOf(ctx, a.formId) ? "it could not read the form, which has gone to be fixed (list_repairs)" : "it is reading the form" };
   if (stage === "filling") return { waitingFor: "secretary", next: "it is filling the form" };
   if (stage === "review") return { waitingFor: "applicant", next: "check the filled form and submit it (get_review_link); it closes soon" };
   const testFill = await tested(ctx, a);
+  if (stage === "ready" && a.runId && waits(await ctx.db.get(a.runId))) return { waitingFor: "secretary", testFill, next: `every answer is there, but filling this form has to wait: ${wait}` };
   if (stage === "ready") return { waitingFor: testFill === FAILED ? "secretary" : "applicant", testFill, next: testFill === FAILED ? "every answer is there, but filling this form is being fixed" : "say they can review now, and Secretary fills it (start_fill)" };
   const questions = (await ctx.db.get(a.observationId!))!.questions as Question[];
   return { waitingFor: "applicant", next: "answer what is missing, and approve their CV if one is written for this", missing: missingOf(questions, await packetOf(ctx, a)), testFill };
@@ -143,12 +149,16 @@ export const profile = internalQuery({
 /** How the applicant wants Secretary to work (convex/schema.ts, applicant.settings). */
 export const settings = internalQuery({
   args: {},
-  handler: async (ctx) => ({ tailor: (await applicant(ctx))?.settings?.tailor ?? null, agents: (await applicant(ctx))?.settings?.agents ?? null, github: readsGithub() }),
+  handler: async (ctx) => ({ tailor: (await applicant(ctx))?.settings?.tailor ?? null, agents: (await applicant(ctx))?.settings?.agents ?? null, keep: (await applicant(ctx))?.settings?.keep ?? null, keepWeek: (await applicant(ctx))?.settings?.keepWeek ?? null, github: readsGithub() }),
 });
 
 export const saveSettings = internalMutation({
-  args: { tailor: v.optional(v.boolean()), agents: v.optional(v.number()) },
-  handler: async (ctx, changes) => { await saveApplicant(ctx, { settings: { ...(await applicant(ctx))?.settings, ...changes } }); },
+  args: { tailor: v.optional(v.boolean()), agents: v.optional(v.number()), keep: v.optional(v.number()), keepWeek: v.optional(v.number()) },
+  handler: async (ctx, changes) => {
+    await saveApplicant(ctx, { settings: { ...(await applicant(ctx))?.settings, ...changes } });
+    if ((changes.keepWeek ?? 0) < 0) return "Saved. Tell the applicant plainly: research may now use their week faster than it passes, so their ChatGPT plan may run out before the week resets, "
+      + "for their own ChatGPT and Codex use and for applications that need the model. keepWeek 0 goes back to the usual pace.";
+  },
 });
 
 /** Merge facts into the profile; an empty value removes a fact. */
@@ -270,6 +280,8 @@ export const startFill = internalMutation({
     // Also checked here, as the last word before a browser opens.
     const missing = missingOf((await ctx.db.get(app.observationId!))!.questions as Question[], await packetOf(ctx, app));
     if (missing.length) throw new ConvexError({ message: "required questions are unanswered", missing });
+    const wait = await held(ctx);
+    if (wait && (await lapsed(ctx) || (app.runId && (await ctx.db.get(app.runId))?.waits))) throw new ConvexError(`this form cannot be filled yet: ${wait}`);
     const form = (await ctx.db.get(app.formId))!;
     const runId = await queueRun(ctx, { kind: "fill", version: await currentVersion(ctx), formId: app.formId, observationId: app.observationId,
       applicationId: id, holdout: form.holdout, why: "asked" });

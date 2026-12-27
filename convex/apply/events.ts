@@ -25,6 +25,9 @@ const happenings = {
   listingClosed: { when: "a listing the applicant chose turns out to be closed", message: "The page says the listing has closed." },
   review: { when: "a form is filled and ready to check", message: "The form is filled and not submitted. The applicant can check it and submit it from its review link, open for about ten minutes." },
   fillFailed: { when: "a fill the applicant asked for ended before review", message: "The fill ended before the form was ready to check. Nothing was submitted. The failure is being looked into." },
+  waits: { when: "reading or filling a form needs the model, whose account has reached its limit",
+    message: "This form needs the model, and the account that pays for it has reached its limit, so it waits. Nothing is broken, and nothing was submitted. Reading it goes on by itself. For filling it, there will be another event when it can be. list_applications says when Secretary looks again." },
+  goesOn: { when: "a fill that ended because of that limit can be started again", message: "The model answers again, so Secretary can fill this form when the applicant can review it (start_fill)." },
   fillFixed: { when: "Secretary can now fill a form it could not",
     message: "Secretary can now fill this form. Read it again first (observe_again), in case the fix changed how it is read; the answers are kept." },
 };
@@ -35,7 +38,7 @@ const definition = () => {
   return {
     name: NAME, delivery: ["webhook"],
     description: "Something happened to one of the applicant's job applications that they should hear of: its form was read or could not be, "
-      + "its listing closed, a filled form is ready for them to check (open about ten minutes, so tell them at once), or Secretary could not fill it, or now can.",
+      + "its listing closed, a filled form is ready for them to check (open about ten minutes, so tell them at once), Secretary could not fill it, or now can, or it has to wait for the model.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     payloadSchema: { type: "object", additionalProperties: false, required: ["what", "message", "application", "listing"], properties: {
       what: { type: "string", enum: told.map(([name]) => name), description: told.map(([name, t]) => `${name}: ${t.when}.`).join(" ") },
