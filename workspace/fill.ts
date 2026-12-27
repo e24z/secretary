@@ -7,6 +7,7 @@ import { fillAshbyForm, isAshbyJobBoard } from "./ashby";
 import { greenhouseFillBrief, greenhousePhoneQuestions, isGreenhouseJobBoard, observeGreenhouseAttachments } from "./greenhouse";
 import { fillGreenhouseForm, fillGreenhousePhonePair } from "./greenhouse-form";
 import type { Question } from "./readers";
+import { fillWorkableWidgets, isWorkableJobBoard, workableFillBrief } from "./workable";
 
 export const brief = `You are the filler. You fill a job application form from the applicant's packet.
 The form is open in the browser. The packet is ./packet.json: answers keyed by question key; each document answer
@@ -22,6 +23,8 @@ export async function fill(job: { url: string; questions: Question[]; packet: Re
   type Unfilled = { key: string; reason: string };
   const phoneKeys = new Set<string>();
   let completePhone: (() => Promise<Unfilled[]>) | undefined;
+  const workable = isWorkableJobBoard(job.url);
+  let workableHandled: { key: string; reason?: string }[] = [];
   if (greenhouse) {
     const page = await frontPage();
     const handover = await fillGreenhouseForm(page, job.questions, job.packet, job.files);
@@ -36,6 +39,12 @@ export async function fill(job: { url: string; questions: Question[]; packet: Re
   } else if (isAshbyJobBoard(job.url)) {
     const handover = await fillAshbyForm(await frontPage(), job.questions, job.packet, job.files);
     if (handover) return handover;
+  } else if (workable) {
+    workableHandled = await fillWorkableWidgets(await frontPage(), job.questions, job.packet, job.files).catch(() => []);
+    const handledKeys = new Set(workableHandled.map(item => item.key));
+    if (handledKeys.size && Object.keys(job.packet).every(key => handledKeys.has(key))) {
+      return { unfilled: workableHandled.filter(item => item.reason), closed: "" };
+    }
   }
 
   const packet: Record<string, unknown> = { ...job.packet };
@@ -54,7 +63,8 @@ export async function fill(job: { url: string; questions: Question[]; packet: Re
   });
   const phoneNote = completePhone ? "\nLeave #phone and #country alone; Secretary fills and verifies that pair when you hand over." : "";
   await runAgent({ ...config, cwd, skills: `${import.meta.dirname}/skills`, browser: true, tools: [finish.tool],
-    prompt: `${brief}${greenhouse ? greenhouseFillBrief : ""}${phoneNote}\n\nTask: fill the form at ${job.url}, open in the browser, from ./packet.json.` }, finish.done);
+    prompt: `${brief}${greenhouse ? greenhouseFillBrief : workable ? workableFillBrief : ""}${workableHandled.length
+      ? `\nWorkable fields already processed (do not re-enter them): ${JSON.stringify(workableHandled)}. Only entries here with a reason belong in unfilled. Do not list keys absent from the packet.` : ""}${phoneNote}\n\nTask: fill the form at ${job.url}, open in the browser, from ./packet.json.` }, finish.done);
   if (!finish.done()) throw new Error("the filler stopped without handing over");
   const handover = finish.value() as { unfilled?: Unfilled[]; closed?: string };
   if (!completePhone || handover.closed) return handover;
