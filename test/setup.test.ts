@@ -1,7 +1,9 @@
 // The page where a new owner does their part (convex/apply/connect.ts), and what the machine that sets the copy up makes of it (src/setup.ts).
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { register } from "@convex-dev/mcp/test";
@@ -233,4 +235,31 @@ describe("the machine that sets it up", () => {
       expect(shown).toEqual([want]);
     }
   });
+
+  it("goes all the way from the code to the token sent, with a Convex that prints nothing for a function that returns nothing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "setup-")), sent: string[] = [];
+    const server = createServer((req, res) => { req.on("data", (d) => sent.push(String(d))).on("end", () => res.end("saved\n")); }).listen(0, "127.0.0.1");
+    await new Promise((ok) => server.once("listening", ok));
+    const jwt = `h.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 864_000 })).toString("base64url")}.s`;
+    const program = (name: string, code: string) => { writeFileSync(join(dir, name), `#!${process.execPath}\nconst fs = require("fs"), dir = ${JSON.stringify(dir)}, args = process.argv.slice(2);\n${code}`); chmodSync(join(dir, name), 0o755); };
+    program("npx", `
+      const [, what, name, given] = args, print = (v) => console.log(JSON.stringify(v)), done = fs.existsSync(dir + "/done");
+      if (what === "run") fs.appendFileSync(dir + "/ran", name + " " + (given ?? "") + "\\n");
+      if (name === "shared/setup:open") print("https://site.test/connect?t=1");
+      if (name === "shared/setup:entered") print({ wants: done ? [] : ["CHATGPT"], got: done ? {} : { CHATGPT: "yes" } });
+      if (name === "shared/setup:moved") fs.writeFileSync(dir + "/done", "");
+      if (name === "shared/quota:address") print("http://127.0.0.1:${(server.address() as AddressInfo).port}/plan");`);
+    program("codex", `
+      if (args[0] !== "login") process.exit(0);
+      console.log("  https://auth.openai.com/codex/device\\n\\n  ABCD-EFGHI\\n");
+      setTimeout(() => fs.writeFileSync(dir + "/auth.json", ${JSON.stringify(JSON.stringify({ tokens: { access_token: jwt, account_id: "acc" } }))}), 200);`);
+    const { NODE_OPTIONS: _, ...env } = process.env;
+    const out = await new Promise<{ failed: boolean; text: string }>((ok) => execFile(process.execPath, ["--import", "tsx", "src/setup.ts", "CHATGPT"],
+      { env: { ...env, HOME: dir, CODEX_HOME: dir, PATH: `${dir}:${process.env.PATH}` }, timeout: 40_000 }, (e, stdout, stderr) => ok({ failed: !!e, text: stdout + stderr })));
+    server.close();
+    expect(out.text).toContain("Everything is in.");
+    expect(out.failed).toBe(false);
+    expect(readFileSync(join(dir, "ran"), "utf8")).toMatch(/setup:say .*ABCD-EFGHI/);
+    expect(sent.map((s) => JSON.parse(s).login)).toEqual([expect.objectContaining({ access: jwt, account: "acc" })]);
+  }, 60_000);
 });

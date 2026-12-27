@@ -65,8 +65,8 @@ The machine needs Node 22.19 or later, git, [uv](https://docs.astral.sh/uv/getti
 that one. Never make a second, and never replace an `MCP_KEY` that is set. Ask the page only for what is missing.
 
 1. **Convex**, first, because their page is on it. `npx convex login --no-open --login-flow poll --device-name secretary` prints an address: they open it on any device, choose GitHub to
-   sign in, and approve. Then create the project and push the backend. If it asks for a team, `npx convex login status` lists theirs, for `--team`. If there are several, ask which. It has to be a cloud
-   deployment, or one with a public address, for the sandboxes to reach it.
+   sign in, and approve. It lasts about five minutes, so run this when they are there to open it. Then create the project and push the backend.
+   If it asks for a team, `npx convex login status` lists theirs, for `--team`. If there are several, ask which. It has to be a cloud deployment, or one with a public address, for the sandboxes to reach it.
    ```bash
    npm install
    npx convex dev --once --configure new --project secretary --dev-deployment cloud

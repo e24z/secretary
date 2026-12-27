@@ -10,6 +10,7 @@
 //   CHATGPT    has Codex on this machine sign in by a code they enter (src/plan.ts)
 //   the rest   are keys
 //
+// What it prints says what a thing is, not what to do: an agent takes its orders from the owner and AGENTS.md, not from a program's output.
 // It never prints a key. They end up in the deployment's settings, which whoever runs this can read, as with any set by hand.
 import { execFileSync, spawn } from "node:child_process";
 import { createPrivateKey } from "node:crypto";
@@ -122,7 +123,7 @@ export const modalToken = (show: (d: { url: string; code?: string }) => void, co
 // ---- All of it ----
 
 const convex = (args: string[], input = "") => execFileSync("npx", ["convex", ...args], { cwd: root, encoding: "utf8", input, stdio: ["pipe", "pipe", "inherit"] });
-const run = (name: string, args: object = {}) => JSON.parse(convex(["run", name, JSON.stringify(args)]));
+const run = (name: string, args: object = {}) => JSON.parse(convex(["run", name, JSON.stringify(args)]).trim() || "null"); // it prints nothing for null
 const get = (name: string) => convex(["env", "get", name]).trim();
 const set = (name: string, value: string) => { convex(["env", "set", name], value); };
 
@@ -135,7 +136,7 @@ async function main() {
   const wants = process.argv.slice(2), has = (program: string) => { try { execFileSync(program, ["--version"], { stdio: "ignore" }); return true; } catch { return false; } };
   for (const [what, program, how] of [["CHATGPT", "codex", "npm install -g @openai/codex"], ["MODAL", "uv", "https://docs.astral.sh/uv/getting-started/installation/"]])
     if (wants.includes(what) && !has(program)) { console.error(`${program} is not on this machine: ${how}`); process.exitCode = 1; return; }
-  if (wants.length) console.log(`Send them this link. The page ends an hour after the last thing they do there:\n\n${run("shared/setup:open", { wants })}\n`);
+  if (wants.length) console.log(`The owner's setup page, open until an hour after the last thing they do there:\n\n${run("shared/setup:open", { wants })}\n`);
   let last = "", signing = false, approving = false, left: string[] | undefined;
   const note = (text: string) => { if (text !== last) console.log(text); last = text; };
   for (;;) {
