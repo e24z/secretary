@@ -6,7 +6,7 @@ import { finishTool, frontPage, runAgent } from "./agent";
 import { fillAshbyForm, isAshbyJobBoard } from "./ashby";
 import { greenhouseFillBrief, greenhousePhoneQuestions, isGreenhouseJobBoard, observeGreenhouseAttachments } from "./greenhouse";
 import { fillGreenhouseForm, fillGreenhousePhonePair } from "./greenhouse-form";
-import { fillLeverLocation, isLeverJobBoard, leverLocationQuestion } from "./lever";
+import { fillLeverLocation, isLeverJobBoard, leverLocationForFill } from "./lever";
 import type { Question } from "./readers";
 import { fillWorkableWidgets, isWorkableJobBoard, workableFillBrief } from "./workable";
 
@@ -49,7 +49,7 @@ export async function fill(job: { url: string; questions: Question[]; packet: Re
       return { unfilled: workableHandled.filter(item => item.reason), closed: "" };
     }
   } else if (isLeverJobBoard(job.url)) {
-    const location = leverLocationQuestion(job.questions);
+    const location = leverLocationForFill(job.questions);
     const answer = location && job.packet[location.key];
     if (location && typeof answer === "string") {
       deferredKeys.add(location.key);

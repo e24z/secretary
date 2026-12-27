@@ -38,9 +38,15 @@ applicant-facing label. If probing the lookup, type real keystrokes to trigger s
 For native selects, read all available options from the DOM (including long lists), not a screenshot sample.
 `;
 
-export function leverLocationQuestion(questions: Question[]): Question | undefined {
+function leverLocationQuestion(questions: Question[]): Question | undefined {
   const matches = questions.filter(q => !q.frame && !q.revealedBy?.key && !q.multiple && q.locator === "#location-input");
   return matches.length === 1 ? matches[0] : undefined;
+}
+
+/** Recognize both adapted surveys and older surveys that already identified the hidden selection. */
+export function leverLocationForFill(questions: Question[]): Question | undefined {
+  const q = leverLocationQuestion(questions);
+  return q?.kind === "text" && q.reader.includes("#selected-location") ? q : undefined;
 }
 
 async function locationWidget(page: Page) {

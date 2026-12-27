@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { chromium, type Page } from "playwright-core";
 import { check, runReaders } from "../src/checker";
-import { adaptLeverQuestions, fillLeverLocation, isLeverJobBoard, leverLocationQuestion } from "./lever";
+import { adaptLeverQuestions, fillLeverLocation, isLeverJobBoard, leverLocationForFill } from "./lever";
 import type { Question } from "./readers";
 
 const question: Question = { key: "where", label: "Current location", kind: "text", required: true,
@@ -71,6 +71,7 @@ test("the Lever reader only recognizes the site's committed location", () => wit
   assert.match(questions[0].label, /complete location suggestion.*three-letter country code/);
   assert.equal(questions[0].kind, "text");
   assert.equal(questions[0].key, question.key);
+  assert.equal(leverLocationForFill(questions), questions[0]);
   const field = page.locator(question.locator);
   await field.fill(label);
   const before = await runReaders(page, questions);
@@ -115,7 +116,10 @@ test("the location filler does not select a different or ambiguous location", as
 test("plain text lookalikes and framed questions are not taken over", () => withPage(async page => {
   assert.equal(isLeverJobBoard("https://jobs.eu.lever.co/fixture/apply"), true);
   assert.equal(isLeverJobBoard("https://jobs.lever.co.example.test/fixture/apply"), false);
-  assert.equal(leverLocationQuestion([{ ...question, frame: "child" }]), undefined);
+  const legacy = { ...question, reader: "return JSON.parse(await page.locator('#selected-location').inputValue()).name;" };
+  assert.equal(leverLocationForFill([legacy]), legacy);
+  assert.equal(leverLocationForFill([{ ...legacy, frame: "child" }]), undefined);
+  assert.equal(leverLocationForFill([question]), undefined);
   await page.locator("#selected-location").evaluate(el => el.remove());
   assert.deepEqual(await adaptLeverQuestions(page, [question]), [question]);
 }));
