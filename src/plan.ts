@@ -60,7 +60,7 @@ export function setUp() {
   convex(["run", "shared/codex:use"]);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, JSON.stringify({ url, key, env: { PATH: process.env.PATH ?? "", ...(process.env.CODEX_HOME ? { CODEX_HOME: process.env.CODEX_HOME } : {}) } } satisfies Settings), { mode: 0o600 });
-  console.log(`Run this now, and keep it running, at least once an hour, by whatever means suit this machine but a model:\n\n${process.execPath} ${fileURLToPath(import.meta.url)} send`);
+  console.log(`The command that sends the login, for this machine to run at least once an hour (AGENTS.md, "Using a ChatGPT plan"):\n\n${process.execPath} ${fileURLToPath(import.meta.url)} send`);
 }
 
 export async function send() {
