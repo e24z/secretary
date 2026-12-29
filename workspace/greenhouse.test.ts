@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { chromium, type Page } from "playwright-core";
 import { check, runReaders } from "../src/checker";
 import { observationProblems } from "../convex/shared/types";
-import { adaptGreenhouseQuestions, greenhousePhoneQuestions, observeGreenhouseAttachments } from "./greenhouse";
+import { adaptGreenhouseQuestions, greenhouseEmbed, greenhousePhoneQuestions, observeGreenhouseAttachments } from "./greenhouse";
 import { fillGreenhouseForm, fillGreenhousePhonePair, surveyGreenhouseForm } from "./greenhouse-form";
 import type { Question } from "./readers";
 
@@ -206,4 +206,122 @@ test('Greenhouse leaves an unfamiliar form to the agent before touching its cont
   assert.equal(await surveyGreenhouseForm(page), null);
   assert.equal(await fillGreenhouseForm(page, [city], { location_city: 'Montréal, Québec, Canada' }, {}), null);
   assert.equal(await page.locator('#candidate-location').inputValue(), '');
+}));
+
+const embeddedControls = `
+<label for="topic">Topic*</label>
+<div class="select-shell"><div class="select__control">
+  <input id="topic" class="select__input" role="combobox" aria-expanded="false" aria-required="true">
+</div><input required tabindex="-1" aria-hidden="true" style="width:1px;position:absolute"></div>
+<label for="colors[]">Colors*</label>
+<div class="select-shell"><div class="select__control"><div class="select__value-container--is-multi">
+  <input id="colors[]" class="select__input" role="combobox" aria-expanded="false" aria-required="true">
+</div></div></div>
+<fieldset id="places[]" class="checkbox">
+  <legend>Places</legend>
+  <label><input id="places[]_1" type="checkbox">North</label>
+  <label><input id="places[]_2" type="checkbox">South</label>
+</fieldset>
+<fieldset id="confirm[]" class="checkbox" aria-required="true">
+  <legend>Confirmation*</legend>
+  <label><input id="confirm[]_1" type="checkbox">I confirm</label>
+</fieldset>`;
+const embeddedForm = flatForm.replace('<button type="submit">Submit</button>', `${embeddedControls}<button type="submit">Submit</button>`) + `
+<script>
+for (const [id, rows, multi] of [['topic', ['Alpha', 'Alpha and Beta'], false], ['colors[]', ['Red', 'Blue', 'Green'], true]]) {
+  const box = document.getElementById(id);
+  const shell = box.closest('.select-shell');
+  const listId = 'react-select-' + box.id + '-listbox';
+  const close = () => { document.getElementById(listId)?.remove(); box.setAttribute('aria-expanded','false'); };
+  box.addEventListener('click', () => {
+    close();
+    const list = document.createElement('div');
+    list.id = listId;
+    list.setAttribute('role','listbox');
+    for (const label of rows) {
+      const option = document.createElement('div');
+      option.setAttribute('role','option');
+      option.textContent = label;
+      option.onclick = () => {
+        const value = document.createElement('div');
+        value.className = multi ? 'select__multi-value__label' : 'select__single-value';
+        value.textContent = label;
+        if (multi) {
+          const chip = document.createElement('div');
+          const remove = document.createElement('button');
+          remove.type = 'button';
+          remove.textContent = 'Remove ' + label;
+          remove.className = 'select__multi-value__remove';
+          remove.onclick = () => chip.remove();
+          chip.append(value, remove);
+          box.before(chip);
+        } else {
+          shell.querySelector('.select__single-value')?.remove();
+          box.before(value);
+        }
+        box.value = '';
+        close();
+      };
+      list.append(option);
+    }
+    shell.append(list);
+    box.setAttribute('aria-expanded', 'true');
+  });
+  box.addEventListener('keydown', e => {
+    if (e.key === 'Escape') close();
+    if (e.key === 'Enter') { e.preventDefault(); box.value = ''; }
+  });
+}
+</script>`;
+
+const exampleEmbed = 'https://job-boards.greenhouse.io/embed/job_app';
+async function hostEmbed(page: Page, body: string, includeSecond = false) {
+  await page.route(`${exampleEmbed}**`, route => route.fulfill({ contentType: 'text/html; charset=utf-8', body }));
+  await page.route('https://example.test/', route => route.fulfill({ contentType: 'text/html', body: `
+    <input id="first_name" value="outside" hidden>
+    <iframe src="${exampleEmbed}?token=fixture" style="width:700px;height:1000px"></iframe>
+    ${includeSecond ? `<iframe src="${exampleEmbed}?token=another"></iframe>` : ''}
+  ` }));
+  await page.goto('https://example.test/');
+}
+
+test('Greenhouse embed surveys and commits exact single and multiple options, within the frame only', () => withPage(async page => {
+  await hostEmbed(page, embeddedForm);
+  const frame = greenhouseEmbed(page);
+  assert.ok(frame);
+  const questions = await surveyGreenhouseForm(frame);
+  assert.ok(questions);
+  assert.deepEqual(observationProblems(questions), []);
+  assert.ok(questions.every(q => q.frame === 'job-boards.greenhouse.io/embed/job_app'));
+  assert.deepEqual(questions.find(q => q.key === 'topic')?.options, ['Alpha', 'Alpha and Beta']);
+  assert.deepEqual(questions.find(q => q.key === 'colors')?.options, ['Red', 'Blue', 'Green']);
+  assert.equal(questions.find(q => q.key === 'places')?.multiple, true);
+  assert.equal(questions.find(q => q.key === 'confirm')?.multiple, false);
+
+  await page.reload();
+  const fresh = greenhouseEmbed(page);
+  assert.ok(fresh);
+  await fresh.locator('#topic').fill('Alpha');
+  await fresh.locator('#topic').press('Enter');
+  await fresh.locator('[id="colors[]"]').click();
+  await fresh.getByRole('option', { name: 'Red', exact: true }).click();
+  const before = await runReaders(page, questions);
+  assert.deepEqual(before.topic, { ok: true, value: '' });
+  assert.deepEqual(before.colors, { ok: true, value: ['Red'] });
+  const packet = { first_name: 'Sample', phone: '5550100', phone_country: 'Canada +1', topic: 'Alpha',
+    colors: ['Blue', 'Green'], places: ['South'], confirm: 'I confirm', location_city: 'Montréal, Québec, Canada' };
+  assert.deepEqual(await fillGreenhouseForm(page, questions, packet, {}, fresh), { unfilled: [] });
+  const { after, ...result } = await check(page, questions, packet, before);
+  assert.equal(result.pass, 1);
+  assert.equal(result.matched, 1);
+  assert.equal(result.unpreparedRequired, 0);
+  assert.equal(result.unobservedControls, 0);
+  assert.deepEqual(after.colors, { ok: true, value: ['Blue', 'Green'] });
+  assert.equal(await page.locator('#first_name').inputValue(), 'outside');
+  assert.equal(await fresh.evaluate('window.submitted'), false);
+}));
+
+test('Greenhouse embed detection refuses to choose between two application frames', () => withPage(async page => {
+  await hostEmbed(page, embeddedForm, true);
+  assert.equal(greenhouseEmbed(page), undefined);
 }));
