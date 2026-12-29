@@ -1,17 +1,36 @@
-import type { Page } from "playwright-core";
+import type { Frame, Page } from "playwright-core";
 import type { Question } from "./readers";
 
 export function isGreenhouseJobBoard(url: string): boolean {
   return /^(boards|job-boards)(\.eu)?\.greenhouse\.io$/.test(new URL(url).hostname);
 }
 
+export type GreenhouseScope = Page | Frame;
+
+/** Only a single, genuine Greenhouse application embed qualifies. Never persist its query string. */
+export function greenhouseEmbed(page: Page): Frame | undefined {
+  const frames = page.frames().filter(frame => {
+    if (frame === page.mainFrame() || !frame.url().startsWith("https://")) return false;
+    const url = new URL(frame.url());
+    return url.protocol === "https:" && isGreenhouseJobBoard(url.href) && url.pathname === "/embed/job_app";
+  });
+  return frames.length === 1 ? frames[0] : undefined;
+}
+
+export function greenhouseFrameKey(scope: GreenhouseScope): string | undefined {
+  if ("mainFrame" in scope) return undefined;
+  const url = new URL(scope.url());
+  return `${url.host}${url.pathname}`;
+}
+
 const CITY = "#candidate-location";
 const uploadGroup = (id: string) => `.file-upload[aria-labelledby="upload-label-${id}"]`;
 
 /** Find the site's built-in phone pair, not a custom question about phone or country. */
-export async function greenhousePhoneQuestions(page: Page, questions: Question[]) {
+export async function greenhousePhoneQuestions(page: GreenhouseScope, questions: Question[]) {
+  const frame = greenhouseFrameKey(page);
   const questionAt = (locator: string, kind: Question["kind"]) => questions.find(q =>
-    q.locator === locator && q.kind === kind && !q.frame && !q.multiple && !q.revealedBy?.key);
+    q.locator === locator && q.kind === kind && (q.frame || undefined) === frame && !q.multiple && !q.revealedBy?.key);
   const phone = questionAt("#phone", "text");
   const country = questionAt("#country", "select");
   if (!phone || !country) return null;
@@ -33,7 +52,8 @@ export function nationalPhoneQuestion(q: Question): Question {
 }
 
 export const greenhouseSurveyBrief = `
-On a Greenhouse job board:
+On a Greenhouse job board (including inside an embedded application iframe):
+- For an embed, give each question its frame URL substring without any query parameters.
 - If #candidate-location is shown, it is a city autocomplete, not a finite select. Record it with key
   location_city, locator #candidate-location and kind text (no options). Probe with a sample city and commit a
   result to learn its full label and to exercise the page's lookup requests. Don't use typed search text as a read.
@@ -47,7 +67,9 @@ On a Greenhouse job board:
 `;
 
 export const greenhouseFillBrief = `
-On a Greenhouse job board:
+On a Greenhouse job board (including inside an embedded application iframe):
+- For searchable dropdowns, open the specific control and click the exact option in its listbox. Filling the
+  input and pressing Enter without an open menu does not select it. Verify the committed label or selected chip.
 - For #candidate-location, search by city name (the part before the first comma). Wait for the results scoped to
   its own listbox and click the option matching the packet's full location label. If needed, refine the search
   with the supplied region or country. Do not guess if the location is ambiguous. Verify the committed label in
@@ -60,10 +82,11 @@ On a Greenhouse job board:
 `;
 
 /** Adapt widgets whose UI state isn't captured by a plain input reader. Other questions stay agent-defined. */
-export async function adaptGreenhouseQuestions(page: Page, questions: Question[]): Promise<Question[]> {
+export async function adaptGreenhouseQuestions(page: GreenhouseScope, questions: Question[]): Promise<Question[]> {
   const phonePair = await greenhousePhoneQuestions(page, questions);
+  const frame = greenhouseFrameKey(page);
   return Promise.all(questions.map(async (q) => {
-    if (q.frame) return q;
+    if ((q.frame || undefined) !== frame) return q;
     if (q === phonePair?.phone) return nationalPhoneQuestion(q);
     if (q.locator === CITY && await page.locator(`input${CITY}[role=combobox]`).count() === 1) {
       const { options: _, ...text } = q;
@@ -93,7 +116,7 @@ return group.evaluate(async el => {
 /** Greenhouse removes the native file input while uploading. Retain the actual user-selected File in the
  * page, keyed by the filename node that the site renders on success. A pending/failed upload, a removed
  * attachment, or a filename without a corresponding input change cannot match the packet. */
-export async function observeGreenhouseAttachments(page: Page): Promise<void> {
+export async function observeGreenhouseAttachments(page: GreenhouseScope): Promise<void> {
   await page.evaluate(() => {
     const w = window as Window & { __secretaryGreenhouseAttachments?: WeakMap<Element, File> };
     if (w.__secretaryGreenhouseAttachments) return;

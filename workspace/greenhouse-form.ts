@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import type { Locator, Page } from "playwright-core";
-import { adaptGreenhouseQuestions, nationalPhoneQuestion, observeGreenhouseAttachments } from "./greenhouse";
+import { adaptGreenhouseQuestions, greenhouseFrameKey, nationalPhoneQuestion, observeGreenhouseAttachments, type GreenhouseScope } from "./greenhouse";
 import { runReader, type Question } from "./readers";
 
 const SHORT = 5_000;
@@ -13,28 +13,55 @@ const norm = (value: string) => value.trim().replace(/\s+/g, " ").toLowerCase();
 const keys: Record<string, string> = { [CITY]: "location_city", [COUNTRY]: "phone_country" };
 const group = (id: string) => `.file-upload[aria-labelledby="upload-label-${id}"]`;
 
-type Field = { id: string; label: string; kind: Question["kind"]; required: boolean };
-const selector = (field: Field) => field.kind === "file" ? group(field.id) : `#${field.id}`;
+type Choice = { id: string; label: string };
+type Field = { id: string; label: string; kind: Question["kind"]; required: boolean; multiple?: boolean; choices?: Choice[] };
+const byId = (id: string) => /^[a-z][a-z0-9_-]*$/.test(id) ? `#${id}` : `[id=${JSON.stringify(id)}]`;
+const selector = (field: Field) => field.kind === "file" ? group(field.id) : byId(field.id);
+// The checker also counts the combobox's native required-validation input, which is a sibling.
+const coveredSelector = (field: Field, embedded: boolean) => embedded && (field.kind === 'select' || field.id === CITY)
+  ? `.select-shell:has(${byId(field.id)})` : selector(field);
 
 /** Only take over the modern, flat layout with a city lookup and supported widgets. An unfamiliar control,
  * hidden question or alternate layout goes to the agent rather than silently dropping a question. */
-async function discover(page: Page): Promise<Field[] | null> {
+async function discover(page: GreenhouseScope): Promise<Field[] | null> {
   const form = page.locator(FORM);
-  if (await form.count() !== 1 || await form.locator(`#${CITY}[role=combobox]`).count() !== 1) return null;
-  return form.evaluate(form => {
+  const embedded = !!greenhouseFrameKey(page);
+  if (embedded && !await form.waitFor({ state: 'visible', timeout: SHORT }).then(() => true, () => false)) return null;
+  if (await form.count() !== 1 || (!embedded && await form.locator(`#${CITY}[role=combobox]`).count() !== 1)) return null;
+  return form.evaluate((form, embedded) => {
     const fields: Field[] = [];
     const seen = new Set<string>();
+    const grouped = new Set<Element>();
+    const text = { label(s?: string | null) { return s?.replace(/\s+/g, ' ').trim().replace(/\*$/, '').trim() ?? ''; } };
     const controls = 'input:not([type=hidden]):not([type=submit]):not([type=button]),textarea,select,' +
-      '[contenteditable=true],[role=combobox],[role=listbox],[role=radio],[role=checkbox],[role=textbox],[role=switch]';
+      '[contenteditable=true],[role=combobox],[role=listbox],[role=radio],[role=checkbox],[role=textbox],[role=switch]' +
+      (embedded ? ',fieldset.checkbox[id]' : '');
     for (const raw of form.querySelectorAll(controls)) {
+      if (grouped.has(raw)) continue;
+      if (embedded && raw.matches('fieldset.checkbox[id]')) {
+        const inputs = Array.from(raw.querySelectorAll<HTMLInputElement>(controls));
+        if (!raw.closest('.application--questions') || !/^[a-z][a-z0-9_-]*(?:\[\])?$/.test(raw.id) || seen.has(raw.id) ||
+            !raw.getClientRects().length || !inputs.length || inputs.some(el => !el.matches('input[type=checkbox]') ||
+              !el.id || el.matches(':disabled') || !el.getClientRects().length)) return null;
+        const label = text.label(raw.querySelector('legend')?.textContent);
+        const choices = inputs.map(el => ({ id: el.id, label: text.label(el.labels?.[0]?.textContent) }));
+        if (!label || choices.some(c => !c.label) || new Set(choices.map(c => c.label)).size !== choices.length) return null;
+        inputs.forEach(el => grouped.add(el));
+        seen.add(raw.id);
+        fields.push({ id: raw.id, label, kind: 'choice', required: raw.getAttribute('aria-required') === 'true' ||
+          inputs.some(el => el.required), multiple: inputs.length > 1, choices });
+        continue;
+      }
       const el = raw as HTMLInputElement | HTMLTextAreaElement;
       if (el.matches('.select-shell input[aria-hidden=true][tabindex="-1"][required]') ||
           el.closest('.phone-input .iti__dropdown-content.iti__hide')) continue;
-      if (!el.closest('.application--questions') || !/^[a-z][a-z0-9_-]*$/.test(el.id) ||
+      const idPattern = embedded ? /^[a-z][a-z0-9_-]*(?:\[\])?$/ : /^[a-z][a-z0-9_-]*$/;
+      if (!el.closest('.application--questions') || !idPattern.test(el.id) ||
           seen.has(el.id) || el.disabled || el.readOnly || !el.getClientRects().length) return null;
       let label: string | null | undefined;
       let required = el.required || el.getAttribute('aria-required') === 'true';
       let kind: Field['kind'] = 'text';
+      let multiple: boolean | undefined;
       if (el.matches('input[type=file]')) {
         if (!['resume', 'cover_letter'].includes(el.id)) return null;
         const group = el.closest(`.file-upload[aria-labelledby="upload-label-${el.id}"]`);
@@ -46,25 +73,31 @@ async function discover(page: Page): Promise<Field[] | null> {
         label = el.labels?.[0]?.textContent;
         if (el.matches('input.select__input[role=combobox]') && el.closest('.select-shell')) {
           if (el.id !== 'candidate-location') kind = 'select';
-          if (el.closest('.select__value-container--is-multi')) return null;
+          if (el.closest('.select__value-container--is-multi')) {
+            if (!embedded || kind !== 'select' || el.id === 'country') return null;
+            multiple = true;
+          }
         } else if (!(el instanceof HTMLTextAreaElement)) {
           if (!(el instanceof HTMLInputElement) || el.hasAttribute('role') || !['text', 'email', 'tel', 'url'].includes(el.type)) return null;
         }
       }
-      label = label?.replace(/\s+/g, ' ').trim().replace(/\*$/, '').trim();
+      label = text.label(label);
       if (!label) return null;
       seen.add(el.id);
-      fields.push({ id: el.id, label, kind, required });
+      fields.push({ id: el.id, label, kind, required, multiple });
     }
     if (form.querySelectorAll('.file-upload').length !== fields.filter(f => f.kind === 'file').length) return null;
     if (seen.has('country') && (!seen.has('phone') || !form.querySelector('.phone-input .phone-input__country #country'))) return null;
     return fields;
-  });
+  }, embedded);
 }
 
-const input = (page: Page, id: string) => page.locator(`#${id}`);
-const options = (page: Page, id: string) => page.locator(`#react-select-${id}-listbox`).getByRole('option');
-const committed = (page: Page, id: string) => page.locator(`.select__control:has(#${id}) .select__single-value`);
+const input = (page: GreenhouseScope, id: string) => page.locator(byId(id));
+const options = (page: GreenhouseScope, id: string) => input(page, id)
+  .locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," select-shell ")][1]')
+  .locator(byId(`react-select-${id}-listbox`)).getByRole('option');
+const control = (page: GreenhouseScope, id: string) => page.locator(`.select__control:has(${byId(id)})`);
+const committed = (page: GreenhouseScope, id: string) => control(page, id).locator('.select__single-value');
 const exact = (value: string) => new RegExp(`^${value.trim().split(/\s+/)
   .map(word => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+")}$`, "i");
 
@@ -72,7 +105,7 @@ async function openCombo(box: Locator) {
   if (await box.getAttribute('aria-expanded') !== 'true') await box.click({ timeout: SHORT });
 }
 
-async function cityOptions(page: Page, query: string, label?: string) {
+async function cityOptions(page: GreenhouseScope, query: string, label?: string) {
   const box = input(page, CITY);
   await openCombo(box);
   await box.fill(query, { timeout: SHORT });
@@ -82,7 +115,7 @@ async function cityOptions(page: Page, query: string, label?: string) {
   return label ? opts.and(page.getByRole('option', { name: exact(label) })) : opts.first();
 }
 
-export async function fillGreenhouseCity(page: Page, label: string): Promise<void> {
+export async function fillGreenhouseCity(page: GreenhouseScope, label: string): Promise<void> {
   if (!label.trim() || norm(await committed(page, CITY).textContent({ timeout: 500 }).catch(() => '') ?? '') === norm(label)) return;
   const parts = label.split(',').map(p => p.trim()).filter(Boolean);
   const queries = [...new Set([parts[0], parts.slice(0, 2).join(', '), label.trim()])];
@@ -97,16 +130,56 @@ export async function fillGreenhouseCity(page: Page, label: string): Promise<voi
   throw new Error('No exact match in the city autocomplete.');
 }
 
-async function choose(page: Page, id: string, value: string) {
-  await openCombo(input(page, id));
-  await options(page, id).and(page.getByRole('option', { name: exact(value) })).click({ timeout: SHORT });
+async function choose(page: GreenhouseScope, id: string, value: string) {
+  const box = input(page, id);
+  await openCombo(box);
+  try {
+    await options(page, id).and(page.getByRole('option', { name: exact(value) })).click({ timeout: SHORT });
+  } finally {
+    if (await box.getAttribute('aria-expanded') === 'true') await box.press('Escape', { timeout: SHORT });
+  }
+}
+
+function requestedOptions(question: Question, value: unknown): Set<string> {
+  const expected = question.multiple ? value : [value];
+  if (!Array.isArray(expected) || !expected.every(v => typeof v === 'string' &&
+      (question.options ?? []).some(label => norm(label) === norm(v)))) throw new Error('Unknown option.');
+  return new Set(expected.map(norm));
+}
+
+async function fillMultiple(page: GreenhouseScope, field: Field, question: Question, value: unknown) {
+  const want = requestedOptions(question, value);
+  const widget = control(page, field.id);
+  const labels = await widget.locator('.select__multi-value__label').allTextContents();
+  for (const label of labels) {
+    if (want.delete(norm(label))) continue;
+    await widget.locator('.select__multi-value__remove')
+      .and(widget.getByRole('button', { name: `Remove ${label.trim()}`, exact: true })).click({ timeout: SHORT });
+  }
+  for (const label of want) await choose(page, field.id, label);
+}
+
+async function fillChoice(page: GreenhouseScope, field: Field, question: Question, value: unknown) {
+  const want = requestedOptions(question, value);
+  const widget = page.locator(selector(field));
+  for (const choice of field.choices!) {
+    await widget.locator(byId(choice.id)).setChecked(want.has(norm(choice.label)), { timeout: SHORT });
+  }
 }
 
 const textReader = (locator: string) => `const field = page.locator(${JSON.stringify(locator)});
 return await field.isVisible() ? await field.inputValue() : null;`;
-const selectReader = (id: string) => `const field = page.locator('#${id}');
+const selectReader = (field: Field) => `const field = page.locator(${JSON.stringify(selector(field))});
 if (!(await field.isVisible())) return null;
-return field.evaluate(e => e.closest('.select__control')?.querySelector('.select__single-value')?.textContent?.trim() ?? '');`;
+return field.evaluate(e => ${field.multiple
+  ? `Array.from(e.closest('.select__control')?.querySelectorAll('.select__multi-value__label') ?? [], v => v.textContent.trim())`
+  : `e.closest('.select__control')?.querySelector('.select__single-value')?.textContent?.trim() ?? ''`});`;
+const choiceReader = (field: Field) => `const group = page.locator(${JSON.stringify(selector(field))});
+if (!(await group.isVisible())) return null;
+return group.evaluate(group => {
+  const labels = Array.from(group.querySelectorAll('input[type=checkbox]:checked'), el => el.labels[0].textContent.trim());
+  return ${field.multiple ? 'labels' : `labels[0] ?? ''`};
+});`;
 const countryReader = (labels: Record<string, string>) => `const field = page.locator('#country');
 if (!(await field.isVisible())) return null;
 return field.evaluate((e, labels) => {
@@ -115,7 +188,7 @@ return field.evaluate((e, labels) => {
   return code ? labels[code] ?? '' : '';
 }, ${JSON.stringify(labels)});`;
 
-async function selectQuestion(page: Page, field: Field): Promise<Pick<Question, "reader" | "options">> {
+async function selectQuestion(page: GreenhouseScope, field: Field): Promise<Pick<Question, "reader" | "options">> {
   await openCombo(input(page, field.id));
   const opts = options(page, field.id);
   await opts.first().waitFor({ timeout: SHORT });
@@ -123,11 +196,11 @@ async function selectQuestion(page: Page, field: Field): Promise<Pick<Question, 
     code: Array.from(el.querySelector('.iti__flag')?.classList ?? []).find(c => /^iti__[a-z]{2}$/.test(c))?.slice(5) })));
   await input(page, field.id).press('Escape', { timeout: SHORT });
   if (rows.some(row => !row.label || (field.id === COUNTRY && !row.code))) throw new Error('Unrecognized select options.');
-  const reader = field.id === COUNTRY ? countryReader(Object.fromEntries(rows.map(row => [row.code!, row.label]))) : selectReader(field.id);
-  return { reader, options: rows.map(row => row.label) };
+  const reader = field.id === COUNTRY ? countryReader(Object.fromEntries(rows.map(row => [row.code!, row.label]))) : selectReader(field);
+  return { reader, options: [...new Set(rows.map(row => row.label))] };
 }
 
-async function attach(page: Page, id: string, file: string | { name: string; mimeType: string; buffer: Buffer }) {
+async function attach(page: GreenhouseScope, id: string, file: string | { name: string; mimeType: string; buffer: Buffer }) {
   const name = typeof file === 'string' ? basename(file) : file.name;
   const widget = page.locator(group(id));
   await widget.locator(`#${id}[type=file]`).setInputFiles(file, { timeout: SHORT });
@@ -136,27 +209,33 @@ async function attach(page: Page, id: string, file: string | { name: string; mim
 }
 
 /** Read the rendered questions and exercise the live services before publishing their observation. */
-export async function surveyGreenhouseForm(page: Page): Promise<Question[] | null> {
+export async function surveyGreenhouseForm(page: GreenhouseScope): Promise<Question[] | null> {
   const fields = await discover(page);
   if (!fields) return null;
+  const frame = greenhouseFrameKey(page);
   const questions: Question[] = [];
   for (const field of fields) {
     const locator = selector(field);
-    const { id, label, kind, required } = field;
+    const { id, label, kind, required, multiple } = field;
     const read = kind === 'select' ? await selectQuestion(page, field) :
+      field.choices ? { reader: choiceReader(field), options: field.choices.map(c => c.label) } :
       { reader: kind === 'file' ? `return readFiles(page.locator('#${id}'));` : textReader(locator) };
-    const question = { key: keys[id] ?? id, label, kind, required, locator, ...read };
+    const key = keys[id] ?? (frame && id === 'preferred_name' ? 'preferred_first_name' : id.replace(/\[\]$/, ''));
+    const question = { key, label, kind, required, multiple, frame, locator, ...read };
     questions.push(id === PHONE ? nationalPhoneQuestion(question) : question);
   }
-  const sample = await cityOptions(page, 'Reykjavík');
-  await sample.click({ timeout: LOOKUP });
-  await committed(page, CITY).waitFor({ timeout: SHORT });
+  if (fields.some(f => f.id === CITY)) {
+    const sample = await cityOptions(page, 'Reykjavík');
+    await sample.click({ timeout: LOOKUP });
+    await committed(page, CITY).waitFor({ timeout: SHORT });
+  }
   for (const field of fields.filter(f => f.kind === 'file')) {
     await attach(page, field.id, { name: 'secretary-survey.txt', mimeType: 'text/plain', buffer: Buffer.from('Sample survey attachment.') });
     await page.locator(group(field.id)).locator('.file-upload__filename').getByRole('button').click({ timeout: SHORT });
     await input(page, field.id).waitFor({ state: 'attached', timeout: SHORT });
   }
-  return adaptGreenhouseQuestions(page, questions);
+  const adapted = await adaptGreenhouseQuestions(page, questions);
+  return adapted.map((q, i) => ({ ...q, locator: coveredSelector(fields[i], !!frame) }));
 }
 
 const matches = async (page: Page, q: Question, want: unknown) => {
@@ -166,23 +245,30 @@ const matches = async (page: Page, q: Question, want: unknown) => {
     const sha = (want as { sha256?: string } | null)?.sha256;
     return !!sha && Array.isArray(got.value) && got.value.some(file => file?.sha256 === sha);
   }
+  if (q.multiple) {
+    const list = (values: unknown) => Array.isArray(values) && values.every(v => typeof v === 'string')
+      ? JSON.stringify(values.map(norm).sort()) : null;
+    const expected = list(want);
+    return expected !== null && expected === list(got.value);
+  }
   return typeof want === 'string' && typeof got.value === 'string' && norm(got.value) === norm(want);
 };
 
 /** On this layout entering a number may change the selected country, including between countries sharing
  * a dial code. Apply the requested country last and verify both rendered values. */
-async function fillPhone(page: Page, phone: Question | undefined, country: Question | undefined, packet: Record<string, unknown>) {
+async function fillPhone(page: Page, scope: GreenhouseScope, phone: Question | undefined, country: Question | undefined,
+    packet: Record<string, unknown>) {
   const number = phone && packet[phone.key];
   const label = country && packet[country.key];
-  if (country && typeof label === 'string' && !await matches(page, country, label)) await choose(page, COUNTRY, label);
-  if (phone && typeof number === 'string' && !await matches(page, phone, number)) await input(page, PHONE).fill(number, { timeout: SHORT });
-  if (country && typeof label === 'string' && !await matches(page, country, label)) await choose(page, COUNTRY, label);
+  if (country && typeof label === 'string' && !await matches(page, country, label)) await choose(scope, COUNTRY, label);
+  if (phone && typeof number === 'string' && !await matches(page, phone, number)) await input(scope, PHONE).fill(number, { timeout: SHORT });
+  if (country && typeof label === 'string' && !await matches(page, country, label)) await choose(scope, COUNTRY, label);
 }
 
 /** Finish just the phone widget when the agent handles the rest of the form. */
 export async function fillGreenhousePhonePair(page: Page, { phone, country }: { phone: Question; country: Question },
-    packet: Record<string, unknown>) {
-  await fillPhone(page, phone, country, packet).catch(() => {});
+    packet: Record<string, unknown>, scope: GreenhouseScope = page) {
+  await fillPhone(page, scope, phone, country, packet).catch(() => {});
   const unfilled: { key: string; reason: string }[] = [];
   for (const q of [phone, country]) {
     if (!await matches(page, q, packet[q.key]))
@@ -191,23 +277,28 @@ export async function fillGreenhousePhonePair(page: Page, { phone, country }: { 
   return unfilled;
 }
 
-export async function fillGreenhouseForm(page: Page, questions: Question[], packet: Record<string, unknown>, files: Record<string, string>) {
-  const fields = await discover(page);
+export async function fillGreenhouseForm(page: Page, questions: Question[], packet: Record<string, unknown>,
+    files: Record<string, string>, scope: GreenhouseScope = page) {
+  const fields = await discover(scope);
   if (!fields || questions.length !== fields.length) return null;
-  const plan = fields.map(field => ({ field, q: questions.find(q => q.locator === selector(field) &&
-    q.kind === field.kind && !q.multiple && !q.frame && !q.revealedBy) }));
-  if (plan.some(({ q }) => !q)) return null;
-  if (Object.keys(files).length) await observeGreenhouseAttachments(page);
+  const frame = greenhouseFrameKey(scope);
+  const plan = fields.map(field => ({ field, q: questions.find(q => (q.locator === coveredSelector(field, !!frame) ||
+    q.locator === selector(field)) && q.kind === field.kind && !!q.multiple === !!field.multiple &&
+    (q.frame || undefined) === frame && !q.revealedBy?.key) }));
+  if (plan.some(({ q }) => !q) || new Set(plan.map(({ q }) => q)).size !== questions.length) return null;
+  if (Object.keys(files).length) await observeGreenhouseAttachments(scope);
   const problems = new Map<string, string>();
   for (const { field, q } of plan) {
     if (!q || !Object.hasOwn(packet, q.key) || [PHONE, COUNTRY].includes(field.id)) continue;
     const value = packet[q.key];
     try {
-      if (field.kind === 'file' && files[q.key]) await attach(page, field.id, files[q.key]);
+      if (field.kind === 'file' && files[q.key]) await attach(scope, field.id, files[q.key]);
+      else if (field.choices) await fillChoice(scope, field, q, value);
+      else if (field.multiple) await fillMultiple(scope, field, q, value);
       else if (typeof value !== 'string') throw new Error('No supported answer for the control.');
-      else if (field.id === CITY) await fillGreenhouseCity(page, value);
-      else if (field.kind === 'select') await choose(page, field.id, value);
-      else await input(page, field.id).fill(value, { timeout: SHORT });
+      else if (field.id === CITY) await fillGreenhouseCity(scope, value);
+      else if (field.kind === 'select') await choose(scope, field.id, value);
+      else await input(scope, field.id).fill(value, { timeout: SHORT });
     } catch (error) {
       problems.set(q.key, error instanceof Error && error.message === 'No exact match in the city autocomplete.'
         ? error.message : 'The site did not accept the requested value.');
@@ -215,7 +306,7 @@ export async function fillGreenhouseForm(page: Page, questions: Question[], pack
   }
   const phone = plan.find(({ field }) => field.id === PHONE)?.q;
   const country = plan.find(({ field }) => field.id === COUNTRY)?.q;
-  await fillPhone(page, phone, country, packet).catch(() => {});
+  await fillPhone(page, scope, phone, country, packet).catch(() => {});
   const unfilled: { key: string; reason: string }[] = [];
   for (const q of questions) {
     if (!Object.hasOwn(packet, q.key)) continue;
