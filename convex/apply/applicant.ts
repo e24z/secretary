@@ -57,19 +57,8 @@ async function standing(ctx: QueryCtx, a: Doc<"applications">): Promise<{ waitin
   if (stage === "ready" && a.runId && waits(await ctx.db.get(a.runId))) return { waitingFor: "secretary", testFill, next: `every answer is there, but filling this form has to wait: ${wait}` };
   if (stage === "ready") return { waitingFor: testFill === FAILED ? "secretary" : "applicant", testFill, next: testFill === FAILED ? "every answer is there, but filling this form is being fixed" : "say they can review now, and Secretary fills it (start_fill)" };
   const questions = (await ctx.db.get(a.observationId!))!.questions as Question[];
-  const packet = await packetOf(ctx, a), missing = missingOf(questions, packet), cv = questions.find(isCv);
-  const next = [`${questions.filter((q) => q.key in packet).length} of ${questions.length} questions answered, ${missing.length} that must be are not`];
-  if (cv) {
-    const made = await cvMadeFor(ctx, a._id);
-    next.push(cv.key in packet ? "a CV is saved" : made ? `"${made.name}" is made, and not saved here yet: save it once they approve it` : "no CV yet");
-  }
-  if (!questions.some((q) => q.required)) next.push("the form was read as requiring nothing, which is rarely right: go through all of get_questions with them");
-  return { waitingFor: "applicant", next: next.join("; "), missing, testFill };
+  return { waitingFor: "applicant", next: "answer what is missing, and approve their CV if one is written for this", missing: missingOf(questions, await packetOf(ctx, a)), testFill };
 }
-
-const isCv = (q: Question) => q.kind === "file" && /\b(cv|résumé|resume|curriculum)/iu.test(q.label);
-/** The latest CV or letter Secretary made for this application. */
-const cvMadeFor = async (ctx: QueryCtx, id: Id<"applications">) => (await ctx.db.query("documents").collect()).filter((d) => d.applicationId === id && d.source).at(-1);
 
 const FAILED = "failed: Secretary cannot fill this form correctly yet, and it has gone to be fixed (list_repairs)";
 /** Whether Secretary can fill this form, as far as its own try or a fill since has shown. */
@@ -197,10 +186,9 @@ export const documentLink = internalMutation({
 export const keepDocument = internalMutation({
   args: { name: v.string(), storageId: v.id("_storage"), source: v.optional(v.string()), style: v.optional(v.string()), css: v.optional(v.string()), applicationId: v.optional(v.id("applications")) },
   handler: async (ctx, doc) => {
-    const app = doc.applicationId && await tracked(ctx, doc.applicationId);
+    if (doc.applicationId) await tracked(ctx, doc.applicationId);
     const file = (await ctx.db.system.get(doc.storageId))!;
-    const documentId = await ctx.db.insert("documents", { ...doc, sha256: hex(file.sha256) });
-    return { documentId, ...(app && !Object.keys(app.answers ?? {}).length ? { note: "This application has no answers saved yet, so it is not ready: tell the applicant, and go through get_questions with them." } : {}) };
+    return ctx.db.insert("documents", { ...doc, sha256: hex(file.sha256) });
   },
 });
 
@@ -263,8 +251,9 @@ export const savePacket = internalMutation({
     const notes: string[] = [];
     if ((await applicant(ctx))?.settings?.tailor !== false) for (const [key, docId] of Object.entries(givenDocs)) {
       const q = questions.find((x) => x.key === key), doc = await ctx.db.get(docId);
-      if (!q || !isCv(q) || !doc || (doc.source && doc.applicationId === id)) continue;
-      const made = await cvMadeFor(ctx, id);
+      if (!q || !/\b(cv|résumé|resume|curriculum)/iu.test(q.label) || !doc || (doc.source && doc.applicationId === id)) continue;
+      const made = (await ctx.db.query("documents").collect())
+        .filter((d) => d.applicationId === id && d.source).at(-1);
       const holds = doc.source ? "a CV made for another application" : "the applicant's own CV";
       notes.push(made
         ? `"${key}" (${q.label}) holds ${holds}, but "${made.name}" (${made._id}) was made for this application: unless they asked for theirs, save that one here once they approve it. Don't make another.`
@@ -275,13 +264,8 @@ export const savePacket = internalMutation({
   },
 });
 
-/**
- * Required questions not yet answered, each with its label, for the agent to ask. A form read as requiring nothing
- * was probably misread, so there a name, an email and a CV count as required.
- */
+/** Required questions not yet answered, each with its label, for the agent to ask. */
 function missingOf(questions: Question[], packet: Packet) {
-  if (!questions.some((q) => q.required))
-    questions = questions.map((q) => ({ ...q, required: isCv(q) || /^((first|last|full|given|family) ?)?name\b(?! of)|^e-?mail\b/iu.test(q.label) }));
   const byKey = new Map(questions.map((q) => [q.key, q]));
   return unprepared(questions, packet).map((key) => ({ key, label: byKey.get(key)!.label }));
 }

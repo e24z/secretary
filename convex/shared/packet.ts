@@ -6,7 +6,7 @@ const isFile = (v: Value): v is { file: string; sha256: string } =>
 
 /** Is a conditional question shown, given the packet's answers? */
 export function shown(q: Question, packet: Packet, byKey: Map<string, Question>): boolean {
-  if (!q.revealedBy) return true;
+  if (!q.revealedBy?.key) return true; // a blank one is no condition: the surveyor may write { key: "", values: [] }
   const parent = byKey.get(q.revealedBy.key);
   const v = packet[q.revealedBy.key];
   if (!parent || v === undefined || !shown(parent, packet, byKey)) return false;

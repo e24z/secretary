@@ -195,7 +195,7 @@ export async function fillGreenhouseForm(page: Page, questions: Question[], pack
   const fields = await discover(page);
   if (!fields || questions.length !== fields.length) return null;
   const plan = fields.map(field => ({ field, q: questions.find(q => q.locator === selector(field) &&
-    q.kind === field.kind && !q.multiple && !q.frame && !q.revealedBy) }));
+    q.kind === field.kind && !q.multiple && !q.frame && !q.revealedBy?.key) }));
   if (plan.some(({ q }) => !q)) return null;
   if (Object.keys(files).length) await observeGreenhouseAttachments(page);
   const problems = new Map<string, string>();

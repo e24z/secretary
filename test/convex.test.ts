@@ -97,30 +97,12 @@ describe("applicant flow", () => {
     expect(await news(t)).toEqual([{ id: app.id, what: "formRead" }, { id: other.id, what: "formUnreadable" }]);
   });
 
-  it("says what is really there, also for a form read as requiring nothing", async () => {
+  it("counts a required question whose condition was left blank", async () => {
     const { t } = await setup();
     const { id } = await t.mutation(internal.apply.applicant.track, { url: "https://jobs.example.com/acme/9" });
-    await t.mutation(api.shared.runs.finish, { ...await runOne(t, "survey"), observation: { questions: questions.map((q) => ({ ...q, required: false })) } });
-    const status = async () => (await t.query(internal.apply.applicant.listApplications, {}))[0];
-    expect((await status()).missing!.map((m) => m.key)).toEqual(["name", "cv"]);
-    expect((await status()).next).toMatch(/^0 of 6 questions answered.*no CV yet.*requiring nothing/);
-    // One answer does not make it ready.
+    await t.mutation(api.shared.runs.finish, { ...await runOne(t, "survey"), observation: { questions: questions.map((q) => ({ revealedBy: { key: "", values: [] }, ...q })) } });
+    expect((await t.query(internal.apply.applicant.listApplications, {}))[0].missing!.map((m) => m.key)).toEqual(["name", "country", "auth", "cv"]);
     expect((await t.mutation(internal.apply.applicant.savePacket, { id, answers: { country: "Kenya" } })).stage).toBe("answering");
-    expect((await status()).next).toMatch(/^1 of 6/);
-  });
-
-  it("says so when a CV is made for an application with no answers", async () => {
-    const { t } = await setup();
-    const { id } = await t.mutation(internal.apply.applicant.track, { url: "https://jobs.example.com/acme/9" });
-    await t.mutation(api.shared.runs.finish, { ...await runOne(t, "survey"), observation: { questions } });
-    const make = async () => t.mutation(internal.apply.applicant.keepDocument, { name: "CV – Acme", source: "# Ada", applicationId: id, storageId: await t.run((ctx) => ctx.storage.store(new Blob(["cv"]))) });
-    const { documentId, note } = await make();
-    expect(note).toMatch(/no answers saved/);
-    const next = async () => (await t.query(internal.apply.applicant.listApplications, {}))[0].next;
-    expect(await next()).toContain('"CV – Acme" is made, and not saved here yet');
-    await t.mutation(internal.apply.applicant.savePacket, { id, answers: { name: "Ada" }, documents: { cv: documentId } });
-    expect(await next()).toContain("a CV is saved");
-    expect((await make()).note).toBeUndefined();
   });
 
   it("tracks, observes, refuses a bad packet, fills and reviews", async () => {
