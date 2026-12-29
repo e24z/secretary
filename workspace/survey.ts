@@ -50,7 +50,7 @@ export async function survey(job: { url: string }, config: { model: string; reas
   if (greenhouse) {
     const page = await frontPage();
     const questions = await surveyGreenhouseForm(page).catch(() => null);
-    if (questions && !(await checkQuestions(questions)).length) return { questions };
+    if (questions?.some(q => q.required) && !(await checkQuestions(questions)).length) return { questions };
   }
   const workable = isWorkableJobBoard(job.url);
   const profile = workable ? await surveyWorkableProfile(await frontPage()).catch(() => []) : [];
@@ -58,7 +58,7 @@ export async function survey(job: { url: string }, config: { model: string; reas
   const experience = profileKeys.has("experience_title");
   const education = profileKeys.has("education_school");
   const knownSections = [education && "Education", experience && "Experience"].filter(Boolean).join(" and ");
-  let result: { questions?: Question[]; closed?: string } = {};
+  let result: { questions?: Question[]; closed?: string } = {}, asked = false;
   const string = { type: "string" };
   const strings = { type: "array", items: string };
   const finish = finishTool("Finish the survey with every question of the form, or with closed if there is no form to survey.",
@@ -76,6 +76,10 @@ export async function survey(job: { url: string }, config: { model: string; reas
         adapted = [...await adaptWorkablePhone(await frontPage(), other), ...profile];
       }
       const problems = await checkQuestions(adapted);
+      if (!asked && adapted?.length && !adapted.some((q: Question) => q.required)) {
+        asked = true;
+        problems.push("no question is marked required, which is rare: look again at how the form marks them (some mark only the optional ones). If it really requires nothing, finish again as it is");
+      }
       if (problems.length) return `Not finished. Fix these, then call finish again with the full question list:\n${problems.join("\n")}`;
       result = { questions: adapted };
       return null;
