@@ -102,7 +102,12 @@ const exact = (value: string) => new RegExp(`^${value.trim().split(/\s+/)
   .map(word => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+")}$`, "i");
 
 async function openCombo(box: Locator) {
-  if (await box.getAttribute('aria-expanded') !== 'true') await box.click({ timeout: SHORT });
+  const opened = box.locator('xpath=self::*[@aria-expanded="true"]');
+  if (await opened.count()) return;
+  await box.click({ timeout: SHORT });
+  if (await opened.waitFor({ state: 'attached', timeout: 1_200 }).then(() => true, () => false)) return;
+  // The first click can land before the React handler is ready or merely focus the control.
+  if (!await opened.count()) await box.click({ timeout: SHORT });
 }
 
 async function cityOptions(page: GreenhouseScope, query: string, label?: string) {

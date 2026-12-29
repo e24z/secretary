@@ -233,7 +233,9 @@ for (const [id, rows, multi] of [['topic', ['Alpha', 'Alpha and Beta'], false], 
   const shell = box.closest('.select-shell');
   const listId = 'react-select-' + box.id + '-listbox';
   const close = () => { document.getElementById(listId)?.remove(); box.setAttribute('aria-expanded','false'); };
+  let initializing = id === 'topic';
   box.addEventListener('click', () => {
+    if (initializing) { initializing = false; return; }
     close();
     const list = document.createElement('div');
     list.id = listId;
@@ -287,7 +289,7 @@ async function hostEmbed(page: Page, body: string, includeSecond = false) {
 
 test('Greenhouse embed surveys and commits exact single and multiple options, within the frame only', () => withPage(async page => {
   await hostEmbed(page, embeddedForm);
-  const frame = greenhouseEmbed(page);
+  const frame = await greenhouseEmbed(page);
   assert.ok(frame);
   const questions = await surveyGreenhouseForm(frame);
   assert.ok(questions);
@@ -299,7 +301,7 @@ test('Greenhouse embed surveys and commits exact single and multiple options, wi
   assert.equal(questions.find(q => q.key === 'confirm')?.multiple, false);
 
   await page.reload();
-  const fresh = greenhouseEmbed(page);
+  const fresh = await greenhouseEmbed(page);
   assert.ok(fresh);
   await fresh.locator('#topic').fill('Alpha');
   await fresh.locator('#topic').press('Enter');
@@ -321,7 +323,22 @@ test('Greenhouse embed surveys and commits exact single and multiple options, wi
   assert.equal(await fresh.evaluate('window.submitted'), false);
 }));
 
+test('Greenhouse embed detection waits for a declared iframe to navigate', () => withPage(async page => {
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  await page.route(`${exampleEmbed}**`, async route => {
+    await ready;
+    await route.fulfill({ contentType: 'text/html; charset=utf-8', body: embeddedForm });
+  });
+  await page.route('https://example.test/', route => route.fulfill({ contentType: 'text/html',
+    body: `<iframe src="${exampleEmbed}?token=fixture"></iframe>` }));
+  await page.goto('https://example.test/', { waitUntil: 'domcontentloaded' });
+  const embed = greenhouseEmbed(page);
+  release();
+  assert.equal(await embed.then(frame => frame && new URL(frame.url()).pathname), '/embed/job_app');
+}));
+
 test('Greenhouse embed detection refuses to choose between two application frames', () => withPage(async page => {
   await hostEmbed(page, embeddedForm, true);
-  assert.equal(greenhouseEmbed(page), undefined);
+  assert.equal(await greenhouseEmbed(page), undefined);
 }));

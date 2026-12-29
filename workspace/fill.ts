@@ -20,7 +20,8 @@ If you learn something your skills do not say, write it to ./out/notes.md, never
 export async function fill(job: { url: string; questions: Question[]; packet: Record<string, unknown>; files: Record<string, string> },
   config: { model: string; reasoning: string }, cwd: string) {
   const page = await frontPage();
-  const greenhouse = isGreenhouseJobBoard(job.url) ? page : greenhouseEmbed(page);
+  const greenhouse = isGreenhouseJobBoard(job.url) ? page : await greenhouseEmbed(page,
+    job.questions.some(q => q.frame?.includes("greenhouse.io/embed/job_app")));
   type Unfilled = { key: string; reason: string };
   const phoneKeys = new Set<string>();
   let completePhone: (() => Promise<Unfilled[]>) | undefined;

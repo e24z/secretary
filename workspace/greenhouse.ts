@@ -7,14 +7,33 @@ export function isGreenhouseJobBoard(url: string): boolean {
 
 export type GreenhouseScope = Page | Frame;
 
-/** Only a single, genuine Greenhouse application embed qualifies. Never persist its query string. */
-export function greenhouseEmbed(page: Page): Frame | undefined {
-  const frames = page.frames().filter(frame => {
+const embedPath = "/embed/job_app";
+const embedHosts = ["boards.greenhouse.io", "job-boards.greenhouse.io", "boards.eu.greenhouse.io", "job-boards.eu.greenhouse.io"];
+const embedSelector = embedHosts.flatMap(host => {
+  const src = `https://${host}${embedPath}`;
+  return [`iframe[src="${src}"]`, `iframe[src^="${src}?"]`];
+}).join(",");
+
+function embeddedFrames(page: Page): Frame[] {
+  return page.frames().filter(frame => {
     if (frame === page.mainFrame() || !frame.url().startsWith("https://")) return false;
     const url = new URL(frame.url());
-    return url.protocol === "https:" && isGreenhouseJobBoard(url.href) && url.pathname === "/embed/job_app";
+    return embedHosts.includes(url.host) && url.pathname === embedPath;
   });
-  return frames.length === 1 ? frames[0] : undefined;
+}
+
+/** The enclosing page can finish loading while its application frame is still navigating. */
+export async function greenhouseEmbed(page: Page, waitForEmbed = false): Promise<Frame | undefined> {
+  const declared = page.locator(embedSelector);
+  const count = await declared.count();
+  let frames = embeddedFrames(page);
+  if (frames.length > 1 || count > 1) return undefined;
+  if (frames.length === 1) return frames[0];
+  if (!waitForEmbed && !count) return undefined;
+  await page.waitForEvent("framenavigated", { predicate: frame => embeddedFrames(page).includes(frame), timeout: 8_000 })
+    .catch(() => {});
+  frames = embeddedFrames(page);
+  return frames.length === 1 && await declared.count() <= 1 ? frames[0] : undefined;
 }
 
 export function greenhouseFrameKey(scope: GreenhouseScope): string | undefined {
