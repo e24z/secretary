@@ -12,7 +12,7 @@ export const isAshbyJobBoard = (url: string) => new URL(url).hostname === 'jobs.
 type Action = { run: () => Promise<void>; matches: () => Promise<boolean> };
 
 async function action(page: Page, q: Question, value: unknown, path?: string): Promise<Action | null> {
-  if (q.frame || q.revealedBy || q.multiple) return null;
+  if (q.frame || q.revealedBy?.key || q.multiple) return null;
   const field = page.locator(q.locator);
   let control: Locator;
   let run: Action['run'];

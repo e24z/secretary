@@ -78,7 +78,7 @@ export function status(q: Question, inPacket: boolean, want: Value | undefined, 
   if (!after.ok) return "broken";
   // It returned the packet's value on the untouched form and on a blank page too: it does not read the page.
   if (constant && preset(q, inPacket, want, before)) return "broken";
-  if (after.value === null) return q.revealedBy ? "not_shown" : "broken";
+  if (after.value === null) return q.revealedBy?.key ? "not_shown" : "broken";
   if (inPacket) return same(q, after.value, want!) ? "match" : "mismatch";
   // Outside the packet: hidden or unreadable at the start means there is no baseline to compare with.
   if (!before.ok || before.value === null) return "unchanged";

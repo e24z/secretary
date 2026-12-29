@@ -70,6 +70,7 @@ export async function survey(job: { url: string }, config: { model: string; reas
     }, required: ["key", "label", "kind", "required", "locator", "reader"] } }, closed: string } },
     async ({ questions, closed }) => {
       if (closed) { result = { closed }; return null; }
+      for (const q of questions ?? []) if (!q.revealedBy?.key) delete q.revealedBy; // left blank: the question is always shown
       let adapted = greenhouse && questions?.length ? await adaptGreenhouseQuestions(await frontPage(), questions) : questions;
       if (workable && adapted) {
         const other = adapted.filter((q: Question) => !profileKeys.has(q.key) && !(experience && q.key === "experience_current"));
