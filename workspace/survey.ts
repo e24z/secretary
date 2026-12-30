@@ -2,8 +2,8 @@
 // Its output is the observation: the form's schema, and the checker's eyes.
 
 import { runReader, type Question } from "./readers";
-import { finishTool, frontPage, runAgent } from "./agent";
-import { adaptGreenhouseQuestions, greenhouseSurveyBrief, isGreenhouseJobBoard } from "./greenhouse";
+import { emit, finishTool, frontPage, runAgent } from "./agent";
+import { adaptGreenhouseQuestions, greenhouseEmbed, greenhouseSurveyBrief, isGreenhouseJobBoard } from "./greenhouse";
 import { surveyGreenhouseForm } from "./greenhouse-form";
 import { adaptWorkablePhone, isWorkableJobBoard, surveyWorkableProfile } from "./workable";
 
@@ -46,11 +46,24 @@ export async function checkQuestions(questions: Question[] | undefined): Promise
 }
 
 export async function survey(job: { url: string }, config: { model: string; reasoning: string }, cwd: string) {
-  const greenhouse = isGreenhouseJobBoard(job.url);
+  const page = await frontPage();
+  const board = isGreenhouseJobBoard(job.url);
+  let greenhouse = board ? page : await greenhouseEmbed(page);
   if (greenhouse) {
-    const page = await frontPage();
-    const questions = await surveyGreenhouseForm(page).catch(() => null);
+    let questions: Question[] | null = null;
+    try {
+      questions = await surveyGreenhouseForm(greenhouse);
+    } catch {
+      // A visible embed can still have inactive controls on its first load. Retry once on a clean document.
+      if (!board) {
+        emit({ greenhouse: "embedded survey interaction failed; retrying after reload" });
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+        greenhouse = await greenhouseEmbed(page, true);
+        if (greenhouse) questions = await surveyGreenhouseForm(greenhouse).catch(() => null);
+      }
+    }
     if (questions && !(await checkQuestions(questions)).length) return { questions };
+    if (!board) emit({ greenhouse: "embedded form needs the generic survey" });
   }
   const workable = isWorkableJobBoard(job.url);
   const profile = workable ? await surveyWorkableProfile(await frontPage()).catch(() => []) : [];
@@ -71,7 +84,9 @@ export async function survey(job: { url: string }, config: { model: string; reas
     async ({ questions, closed }) => {
       if (closed) { result = { closed }; return null; }
       for (const q of questions ?? []) if (!q.revealedBy?.key) delete q.revealedBy; // left blank: the question is always shown
-      let adapted = greenhouse && questions?.length ? await adaptGreenhouseQuestions(await frontPage(), questions) : questions;
+      const current = await frontPage();
+      const scope = board ? current : await greenhouseEmbed(current);
+      let adapted = scope && questions?.length ? await adaptGreenhouseQuestions(scope, questions) : questions;
       if (workable && adapted) {
         const other = adapted.filter((q: Question) => !profileKeys.has(q.key) && !(experience && q.key === "experience_current"));
         adapted = [...await adaptWorkablePhone(await frontPage(), other), ...profile];
