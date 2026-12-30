@@ -79,6 +79,14 @@ describe("checker on a local page", () => {
     expect(r).toMatchObject({ pass: 0, brokenReaders: 1 });
   });
 
+  it("counts a reader that finds nothing as broken when its condition was left blank", async () => {
+    const blind = questions.map((q) => (q.key === "name" ? { ...q, revealedBy: { key: "", values: [] }, reader: "return null;" } : q));
+    await fresh();
+    const before = await runReaders(page, blind);
+    await fillAll();
+    expect((await check(page, blind, packet, before)).statuses.name).toBe("broken");
+  });
+
   it("scores an honest reader whose untouched form already shows the packet's value (a default) like any other", async () => {
     await fresh();
     await page.selectOption("#country", "Kenya"); // as if the form preselected it

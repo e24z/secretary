@@ -83,6 +83,7 @@ export async function survey(job: { url: string }, config: { model: string; reas
     }, required: ["key", "label", "kind", "required", "locator", "reader"] } }, closed: string } },
     async ({ questions, closed }) => {
       if (closed) { result = { closed }; return null; }
+      for (const q of questions ?? []) if (!q.revealedBy?.key) delete q.revealedBy; // left blank: the question is always shown
       const current = await frontPage();
       const scope = board ? current : await greenhouseEmbed(current);
       let adapted = scope && questions?.length ? await adaptGreenhouseQuestions(scope, questions) : questions;

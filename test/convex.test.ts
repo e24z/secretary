@@ -97,6 +97,14 @@ describe("applicant flow", () => {
     expect(await news(t)).toEqual([{ id: app.id, what: "formRead" }, { id: other.id, what: "formUnreadable" }]);
   });
 
+  it("counts a required question whose condition was left blank", async () => {
+    const { t } = await setup();
+    const { id } = await t.mutation(internal.apply.applicant.track, { url: "https://jobs.example.com/acme/9" });
+    await t.mutation(api.shared.runs.finish, { ...await runOne(t, "survey"), observation: { questions: questions.map((q) => ({ revealedBy: { key: "", values: [] }, ...q })) } });
+    expect((await t.query(internal.apply.applicant.listApplications, {}))[0].missing!.map((m) => m.key)).toEqual(["name", "country", "auth", "cv"]);
+    expect((await t.mutation(internal.apply.applicant.savePacket, { id, answers: { country: "Kenya" } })).stage).toBe("answering");
+  });
+
   it("tracks, observes, refuses a bad packet, fills and reviews", async () => {
     const { t } = await setup();
     const app = await t.mutation(internal.apply.applicant.track, { url: "https://jobs.example.com/acme/1#apply" });
