@@ -1,11 +1,11 @@
 // What the researcher sees and may do, its trials, the base branch, the thread. Evaluations
 // are in evaluations.ts, GitHub in shared/repo.ts. None can be called from outside: a research session
-// reaches these only through researcher.ts. What it may never see, a held-out form, observation or run, is left out here.
+// reaches these only through researcher.ts. What it may never see, an applicant's own run, is left out here.
 import { ConvexError, v } from "convex/values";
-import { internalMutation, internalQuery, type QueryCtx } from "../shared/functions";
+import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "../shared/functions";
 import type { Doc, Id } from "../_generated/dataModel";
 import { currentVersion, nameOf, post, queueRun, report, researcher } from "../shared/lib";
-import { listingClosed, reread } from "./incidents";
+import { listingClosed, reread, stuck } from "./incidents";
 import { researchLeft, researchOn } from "../shared/costs";
 import { formFor, givesAway } from "../shared/forms";
 import type { FillScore } from "../shared/types";
@@ -13,16 +13,17 @@ import type { FillScore } from "../shared/types";
 /** The base branch's commit, as the core read it from GitHub: the current version. */
 export const setBase = internalMutation({
   args: { sha: v.string() },
-  handler: async (ctx, { sha }) => {
-    const b = await ctx.db.query("base").first();
-    if (!b) await ctx.db.insert("base", { sha });
-    else if (b.sha !== sha) {
-      await ctx.db.patch("base", b._id, { sha });
-      await post(ctx, "core", `The base branch moved to ${sha.slice(0, 10)}: that is the current version now.`);
-      await reread(ctx, sha); // each open incident's form, once
-    }
-  },
+  handler: (ctx, { sha }) => moveBase(ctx, sha),
 });
+export async function moveBase(ctx: MutationCtx, sha: string) {
+  const b = await ctx.db.query("base").first();
+  if (!b) await ctx.db.insert("base", { sha });
+  else if (b.sha !== sha) {
+    await ctx.db.patch("base", b._id, { sha });
+    await post(ctx, "core", `The base branch moved to ${sha.slice(0, 10)}: that is the current version now.`);
+    await reread(ctx, sha); // each open incident's form, once
+  }
+}
 
 // ---- Fixed rule 3: no applicant data in anything the researcher owns. ----
 
@@ -41,29 +42,21 @@ export const applicantStrings = internalQuery({
   },
 });
 
-// ---- What the researcher sees: everything but the held-out set and applicants' own runs. ----
+// ---- What the researcher sees: everything but applicants' own runs. ----
 // An applicant's fill carries their answers in its recording and logs; the researcher sees only runs on test packets.
-const researcherSees = (r: Doc<"runs">) => !r.holdout && !r.applicationId;
+const researcherSees = (r: Doc<"runs">) => !r.applicationId;
 
 const visibleRun = ({ secret: _s, files, ...r }: Doc<"runs">) => ({ ...r, files: files.map((f) => f.name) });
-const heldOutNumber = (e: Doc<"evaluations">) => (e.scores?.heldOut ? e.scores.heldOut.candidate - e.scores.heldOut.current : undefined);
-const visibleEvaluation = ({ scores, forms: _f, steps: _s, ...e }: Doc<"evaluations">, open: Set<string>) => ({
-  ...e, forms: _f.filter((f) => open.has(f)),
-  scores: scores && { screen: scores.screen, visible: scores.visible, heldOut: heldOutNumber({ scores } as Doc<"evaluations">) },
-});
-
 export const view = internalQuery({
   args: {},
   handler: async (ctx) => {
-    const forms = (await ctx.db.query("forms").collect()).filter((f) => !f.holdout);
-    const open = new Set<string>(forms.map((f) => f._id));
+    const forms = await ctx.db.query("forms").collect();
     return {
-      status: { now: Date.now(), dayLeftUsd: await researchLeft(ctx), current: await currentVersion(ctx),
-        heldOutForms: (await ctx.db.query("forms").collect()).filter((f) => f.holdout && !f.closed).length },
+      status: { now: Date.now(), dayLeftUsd: await researchLeft(ctx), current: await currentVersion(ctx) },
       forms: forms.map((f) => ({ id: f._id, url: f.url, system: f.system, closed: f.closed })),
       runs: (await ctx.db.query("runs").collect()).filter(researcherSees).map(visibleRun),
-      observations: (await ctx.db.query("observations").collect()).filter((o) => open.has(o.formId)),
-      evaluations: (await ctx.db.query("evaluations").collect()).map((e) => visibleEvaluation(e, open)),
+      observations: await ctx.db.query("observations").collect(),
+      evaluations: await ctx.db.query("evaluations").collect(),
       sessions: (await ctx.db.query("research").collect()).map((s) => ({ id: s._id, name: nameOf(s._id), incident: s.incidentId, version: s.version, model: s.model, reasoning: s.reasoning, at: s._creationTime, endedAt: s.endedAt, costUsd: s.costUsd, outcome: s.outcome, files: (s.files ?? []).map((f) => f.name) })),
       thread: (await ctx.db.query("thread").collect()).map((m) => ({ at: m._creationTime, author: m.author, text: m.text })),
     };
@@ -79,7 +72,7 @@ export const runFiles = internalQuery({
   },
 });
 
-/** What happened since a time, to wake the researcher: visible runs ended, evaluations ended, others' posts. */
+/** What happened since a time, to wake the researcher: runs ended, evaluations ended, others' posts. */
 export const events = internalQuery({
   args: { since: v.number(), session: v.id("research") },
   handler: async (ctx, { since, session }) => {
@@ -106,42 +99,41 @@ export const say = internalMutation({
   handler: async (ctx, { text, session }) => { await post(ctx, researcher(session), text); },
 });
 
-/** A problem in the sealed core, for the owner: the way the core gets fixed. */
+/** A problem in the sealed core, for the owner: the way the core gets fixed. If it is what breaks the session's form, whoever applies there is told. */
 export const reportProblem = internalMutation({
   args: { text: v.string(), session: v.id("research") },
-  handler: async (ctx, { text, session }) => { await report(ctx, researcher(session), text); },
+  handler: async (ctx, { text, session }) => {
+    await report(ctx, researcher(session), text);
+    const s = await ctx.db.get(session), inc = s?.incidentId && await ctx.db.get(s.incidentId);
+    if (inc && inc.status !== "closed") await stuck(ctx, inc, `The cause is in the part of Secretary its agents may not change: ${text.slice(0, 1000)}`);
+  },
 });
 
 export const addForm = internalMutation({
   args: { url: v.string() },
   handler: async (ctx, { url }) => {
-    const id = await formFor(ctx, url);
-    const form = (await ctx.db.get(id))!;
-    return form.holdout ? { heldOut: true } : { id, heldOut: false };
+    return { id: await formFor(ctx, url) };
   },
 });
 
 export const closeForm = internalMutation({
   args: { formId: v.id("forms"), reason: v.string() },
   handler: async (ctx, { formId, reason }) => {
-    const form = await ctx.db.get(formId);
-    if (!form || form.holdout) throw new ConvexError("no such form");
+    await known(ctx, formId);
     await ctx.db.patch("forms", formId, { closed: reason });
     await listingClosed(ctx, formId, reason);
   },
 });
 
-export async function visibleForm(ctx: QueryCtx, formId: Id<"forms">) {
-  const form = await ctx.db.get(formId);
-  if (!form || form.holdout) throw new ConvexError(`no such form: ${formId}`);
-  return form;
+async function known(ctx: QueryCtx, formId: Id<"forms">) {
+  if (!await ctx.db.get(formId)) throw new ConvexError(`no such form: ${formId}`);
 }
 
 /** For a fill trial: the latest observation of the form by this version, else by the current one. */
 export const trialObservation = internalQuery({
   args: { version: v.string(), formId: v.id("forms") },
   handler: async (ctx, { version, formId }) => {
-    await visibleForm(ctx, formId);
+    await known(ctx, formId);
     for (const ver of [version, await currentVersion(ctx)]) {
       const o = await ctx.db.query("observations").withIndex("by_form_version", (q) => q.eq("formId", formId).eq("version", ver)).order("desc").first();
       if (o) return { observationId: o._id, questions: o.questions };
@@ -150,13 +142,13 @@ export const trialObservation = internalQuery({
   },
 });
 
-/** Run a version once on a visible form, to look. Kept and visible, never scored. */
+/** Run a version once on a form, to look. Kept, never scored. */
 export const trial = internalMutation({
   args: { version: v.string(), kind: v.union(v.literal("survey"), v.literal("fill")), formId: v.id("forms"),
     observationId: v.optional(v.id("observations")), testPacketId: v.optional(v.id("testPackets")) },
   handler: async (ctx, { ...run }) => {
-    await visibleForm(ctx, run.formId);
-    return queueRun(ctx, { ...run, holdout: false, trial: true, why: "research" });
+    await known(ctx, run.formId);
+    return queueRun(ctx, { ...run, trial: true, why: "research" });
   },
 });
 
@@ -176,7 +168,7 @@ export const saveTestPacket = internalMutation({
 export const pick = (s: FillScore): FillScore => ({ pass: s.pass, matched: s.matched, outsideEdits: s.outsideEdits,
   brokenReaders: s.brokenReaders, unpreparedRequired: s.unpreparedRequired, unobservedControls: s.unobservedControls });
 
-/** For the owner: the whole state at a glance, held-out set included, and the reports. */
+/** For the owner: the whole state at a glance, and the reports. */
 export const ownerStatus = internalQuery({
   args: {},
   handler: async (ctx) => {
@@ -184,7 +176,7 @@ export const ownerStatus = internalQuery({
     const url = new Map(forms.map((f) => [f._id, f.url]));
     return {
       research: { on: await researchOn(ctx), dayLeftUsd: await researchLeft(ctx) },
-      forms: forms.map((f) => ({ id: f._id, url: f.url, system: f.system, holdout: f.holdout, closed: f.closed })),
+      forms: forms.map((f) => ({ id: f._id, url: f.url, system: f.system, closed: f.closed })),
       runs: (await ctx.db.query("runs").collect()).map((r) => ({ id: r._id, kind: r.kind, status: r.status, form: url.get(r.formId), version: r.version.slice(0, 10),
         trial: !!r.trial, evaluation: r.evaluationId, side: r.side, error: (r.error ?? r.coreError)?.slice(0, 300), core: !!r.coreError,
         result: r.result && pick(r.result) })),

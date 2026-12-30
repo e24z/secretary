@@ -39,8 +39,7 @@ export const queue = internalMutation({
   handler: async (ctx, { observationId, testPacketId }) => {
     const obs = await wanted(ctx, observationId);
     if (!obs) return;
-    const { holdout } = (await ctx.db.get(obs.formId))!;
-    await queueRun(ctx, { kind: "fill", version: obs.version, formId: obs.formId, observationId, testPacketId, holdout, why: "research" });
+    await queueRun(ctx, { kind: "fill", version: obs.version, formId: obs.formId, observationId, testPacketId, why: "research" });
   },
 });
 
@@ -48,8 +47,8 @@ export const queue = internalMutation({
 export const noAnswers = internalMutation({
   args: { observationId: v.id("observations"), reason: v.string() },
   handler: async (ctx, { observationId, reason }) => {
-    const obs = (await ctx.db.get(observationId))!, form = (await ctx.db.get(obs.formId))!;
-    await report(ctx, "core", `No test fill of ${form.holdout ? "a held-out form" : `form ${form._id}`}: ${form.holdout ? "its test answers could not be made" : reason.slice(0, 300)}.`);
+    const obs = (await ctx.db.get(observationId))!;
+    await report(ctx, "core", `No test fill of form ${obs.formId}: ${reason.slice(0, 300)}.`);
   },
 });
 

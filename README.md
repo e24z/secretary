@@ -6,8 +6,8 @@ and Secretary fills the form in a real browser in the cloud. You check the fille
 never submits.
 
 What makes it different is what happens when a form defeats it. **Secretary works on its own code.** A failure opens an
-incident, a research agent investigates it in its own sandbox and opens a pull request, and the change is tested against the
-current version on real forms, some of which the agent is never shown. If it passes, the agent merges it.
+incident, a research agent investigates it in its own sandbox and opens a pull request, and the change is tested on
+the form that failed and on real forms that worked before. If it passes, it goes live by itself. If Secretary gets nowhere, it tells you.
 
 > **Status:** a personal project in active development. There is no hosted version: you run your own copy, for yourself.
 > It is early. Its parts have been tested, but no whole application has yet gone through someone's own agent, from picking a job to
@@ -63,26 +63,26 @@ flowchart LR
   A[A form can't be<br/>read or filled] --> B[Incident<br/>and GitHub issue]
   B --> C[A research agent claims it<br/>one sandbox, a spending limit]
   C --> D[Pull request]
-  D --> E[Evaluation<br/>old and new, side by side]
-  E -->|not better| C
-  E -->|kept| F[The agent merges]
+  D --> E[Test<br/>the broken form, and a few that work]
+  E -->|passed| F[It goes live]
+  E -->|did not pass| C
+  C -->|getting nowhere| G[You are told]
 ```
 
 - **Agents choose their own work.** Several can run at once. Each sees every open incident and who is on what, claims one, and tells
   the others what it finds.
 - **The agent can change only `workspace/`**: the prompts, skills and code that read and fill forms, and its own program. It
   can read the core, which runs, checks and scores it, but not change it.
-- **Both versions run on the same forms, at the same time, with the same invented applicant**, several times each.
-- **About one form in five is held out.** The agent never sees those forms or their runs, only a single score.
-- **The test stays the same size** as the number of known forms grows: ten forms, chosen by the core and different for each incident.
-- **The rule is fixed code**, in [`convex/improve/keep.ts`](convex/improve/keep.ts). A fix must pass every repeat on the form that
-  failed and break nothing in the test that used to pass. GitHub lets the agent merge only what passed; a change to the research agent
-  itself waits for a person.
+- **The test is short, and plain code decides it** ([`convex/improve/evaluations.ts`](convex/improve/evaluations.ts)). The fix must fill the form that failed right three times
+  out of three, with an invented person's answers, and up to three forms that worked before must still work. Whatever else changes in the code meanwhile doesn't void it.
+- **What passes is merged by the core.** GitHub refuses anything of the agent's that did not pass. A change to the research agent itself waits for a person.
+- **A bad fix can still slip through**, as four forms are not all forms. You check every application before you submit it, and a fix is one pull request, which can be reverted.
+- **It says when it is stuck**: after three sessions on a form without a fix that passed, or as soon as an agent finds the cause in the part it may not change.
 
 What it has learned so far is in `workspace/`: the Greenhouse and Ashby code there was written by the agent.
 
 The first fix to go all the way through was for Greenhouse's city field and file uploads. The evaluation rejected two of the
-agent's attempts. The third passed, and a person merged it, as was the rule then. Agents merging their own work is new and untried.
+agent's attempts. The third passed, and a person merged it. Fixes going live by themselves is new and untried.
 
 ## Design choices
 
@@ -101,7 +101,7 @@ agent's attempts. The third passed, and a person merged it, as was the rule then
 | Folder | What is there |
 |---|---|
 | `convex/apply/` | Applying: what your agent can do, your data, documents, telling your agent what happened |
-| `convex/improve/` | Getting better: incidents, research sessions, evaluations, the rule that decides |
+| `convex/improve/` | Getting better: incidents, research sessions, the test a fix has to pass |
 | `convex/shared/` | What both need: runs, the sandboxes they happen in, forms, costs, GitHub |
 | `src/` | What runs inside a sandbox: the runner, the checker, a research session |
 | `workspace/` | What the research agent may change: surveyor, filler, researcher, skills, models |
@@ -119,7 +119,7 @@ To follow one application, read in this order:
 5. `src/runner.ts`: inside it, runs the survey or fill, then `src/checker.ts` checks a fill.
 6. `workspace/survey.ts` and `workspace/fill.ts`: the agents themselves.
 
-To follow a failure instead: `convex/improve/incidents.ts`, `research.ts`, `evaluations.ts`, then `keep.ts`.
+To follow a failure instead: `convex/improve/incidents.ts`, `research.ts`, then `evaluations.ts`.
 
 ## Run your own
 

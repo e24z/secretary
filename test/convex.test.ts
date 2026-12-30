@@ -10,7 +10,7 @@ import type { Id } from "../convex/_generated/dataModel";
 import { questions } from "./fixtures/form";
 import { systemOf } from "../convex/shared/forms";
 import { start as startSession } from "../convex/improve/research";
-import { examForms } from "../convex/improve/evaluations";
+import { working } from "../convex/improve/evaluations";
 import { nameOf } from "../convex/shared/lib";
 import { Secret } from "modal";
 
@@ -78,9 +78,8 @@ async function runOne(t: T, kind: string) {
   const q = (await queued(t)).find((r: { kind: string }) => r.kind === kind)!;
   return claim(t, q.id);
 }
-/** Forms by hand, so a test chooses which are held out. */
-async function form(t: T, url: string, holdout = false) {
-  return t.run((ctx) => ctx.db.insert("forms", { url, system: systemOf(url), holdout }));
+async function form(t: T, url: string) {
+  return t.run((ctx) => ctx.db.insert("forms", { url, system: systemOf(url) }));
 }
 
 beforeEach(() => { vi.stubEnv("CONVEX_SITE_URL", "https://site.test"); });
@@ -209,7 +208,7 @@ describe("an application's allowed moves", () => {
       const { t, id, stage } = await at({ kind: "ready" });
       const runId = await t.run(async (ctx) => {
         const app = (await ctx.db.get(id))!;
-        const runId = await ctx.db.insert("runs", { kind: "fill", applicationId: id, formId: app.formId, status: "running", claimedAt: Date.now(), secret: "s", version: "v1", holdout: false, files: [] });
+        const runId = await ctx.db.insert("runs", { kind: "fill", applicationId: id, formId: app.formId, status: "running", claimedAt: Date.now(), secret: "s", version: "v1", files: [] });
         await ctx.db.patch(id, { state: { kind: "filling" }, runId });
         return runId;
       });
@@ -236,9 +235,9 @@ describe("applicant fill recovery", () => {
   async function filling(url = "https://jobs.example.com/acme/1") {
     const { t } = await setup();
     const { app, run } = await t.run(async (ctx) => {
-      const formId = await ctx.db.insert("forms", { url, system: "example", holdout: false });
+      const formId = await ctx.db.insert("forms", { url, system: "example" });
       const app = await ctx.db.insert("applications", { formId, url, state: { kind: "filling" } });
-      const run = await ctx.db.insert("runs", { kind: "fill", applicationId: app, formId, status: "queued", secret: "secret", version: "v1", holdout: false, files: [] });
+      const run = await ctx.db.insert("runs", { kind: "fill", applicationId: app, formId, status: "queued", secret: "secret", version: "v1", files: [] });
       await ctx.db.patch(app, { runId: run });
       return { app, run };
     });
@@ -280,7 +279,7 @@ describe("applicant fill recovery", () => {
 
     const next = await t.run(async (ctx) => {
       const first = (await ctx.db.get(fill.id))!;
-      const id = await ctx.db.insert("runs", { kind: "fill", applicationId: app, formId: first.formId, status: "queued", secret: "secret", version: "v1", holdout: false, files: [] });
+      const id = await ctx.db.insert("runs", { kind: "fill", applicationId: app, formId: first.formId, status: "queued", secret: "secret", version: "v1", files: [] });
       await ctx.db.patch(app, { state: { kind: "filling" }, runId: id });
       return id;
     });
@@ -288,7 +287,7 @@ describe("applicant fill recovery", () => {
     expect((await t.query(internal.improve.incidents.queue, {}))[0]).toMatchObject({ id: incident.id, failures: 2 });
     // A survey on the same form still serves applicants independently and cannot close the fill incident.
     await t.mutation(internal.apply.applicant.track, { url: "https://jobs.example.com/acme/1" });
-    const survey = await t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "queued", version: "v1", secret: "s", holdout: false, formId: incident.formId, files: [] }));
+    const survey = await t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "queued", version: "v1", secret: "s", formId: incident.formId, files: [] }));
     await t.mutation(api.shared.runs.finish, { ...(await claim(t, survey)), observation: { questions } });
     expect((await t.query(internal.improve.incidents.queue, {}))[0]).toMatchObject({ id: incident.id, status: "open" });
   });
@@ -309,19 +308,15 @@ describe("applicant fill recovery", () => {
     expect(owner.reports.join()).not.toContain("PRIVATE_TOKEN");
   });
 
-  it("requires a kept synthetic result before closing and offers an explicit retry", async () => {
+  it("closes when a fix that passed its test is live, and offers an explicit retry", async () => {
     const { t, fill, app } = await filling();
     await t.mutation(api.shared.runs.finish, { ...fill, error: "failed" });
     const [incident] = await t.query(internal.improve.incidents.queue, {});
-    const evaluationId = await t.run((ctx) => ctx.db.insert("evaluations", { candidate: "v2", current: "v1", note: "synthetic", repeats: 3,
-      forms: [incident.formId], incidentId: incident.id, status: "done", verdict: { kept: false, reasons: [] } }));
-    expect(await t.mutation(internal.improve.incidents.confirmFillFix, { evaluationId, base: "v1" })).toBe(false);
-    await t.run((ctx) => ctx.db.patch(evaluationId, { verdict: { kept: true, reasons: [] } }));
-    expect(await t.query(internal.improve.incidents.keptFillFixes, {})).toEqual([{ evaluationId, candidate: "v2" }]);
-    expect(await start(t)).toBeNull(); // wait for an owner merge
-    expect(await t.mutation(internal.improve.incidents.confirmFillFix, { evaluationId, base: "v2" })).toBe(false);
-    await t.mutation(internal.improve.lab.setBase, { sha: "v2" });
-    expect(await t.mutation(internal.improve.incidents.confirmFillFix, { evaluationId, base: "v2" })).toBe(true);
+    const evaluationId = await t.run((ctx) => ctx.db.insert("evaluations", { candidate: "v2", current: "v1", note: "synthetic",
+      forms: [incident.formId], incidentId: incident.id, status: "done", verdict: { kept: true, reasons: [] }, endedAt: Date.now() }));
+    expect(await start(t)).toBeNull(); // it is being merged
+    await t.mutation(internal.improve.evaluations.wentLive, { evaluationId, sha: "v3" });
+    expect((await t.query(internal.improve.lab.view, {})).status.current).toBe("v3");
     expect(await t.query(internal.improve.incidents.queue, {})).toEqual([]);
     expect(await queued(t)).toEqual([]);
     expect(await news(t)).toEqual([{ id: app, what: "fillFailed" }, { id: app, what: "fillFixed" }]);
@@ -331,15 +326,6 @@ describe("applicant fill recovery", () => {
     const { t, fill } = await filling("https://jobs.smartrecruiters.com/BoschGroup/744000165047429-undergraduate-placement-year-2027-product-reliability-intern");
     await t.mutation(api.shared.runs.finish, { ...fill, error: "failed" });
     expect(await t.query(internal.improve.incidents.queue, {})).toMatchObject([{ kind: "fill" }]);
-  });
-
-  it("does not reveal a failed held-out background survey", async () => {
-    const { t } = await setup();
-    const held = await form(t, "https://jobs.example.com/held-out", true);
-    const run = await t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "queued", version: "v1", secret: "s", holdout: true, formId: held, files: [] }));
-    await t.mutation(api.shared.runs.finish, { ...(await claim(t, run)), error: "no form" });
-    expect(await t.query(internal.improve.incidents.queue, {})).toEqual([]);
-    expect(await t.run((ctx) => ctx.db.get(held))).toMatchObject({ holdout: true });
   });
 });
 
@@ -355,9 +341,9 @@ describe("the test fill", () => {
     const testPacketId = await t.mutation(internal.improve.lab.saveTestPacket, { formId: need.formId, schema: "s", answers: {}, files: {} });
     await t.mutation(internal.improve.testfill.queue, { observationId, testPacketId });
   };
-  async function read(holdout = false) {
+  async function read() {
     const { t } = await setup();
-    await form(t, url, holdout);
+    await form(t, url);
     const app = await t.mutation(internal.apply.applicant.track, { url });
     await t.mutation(api.shared.runs.finish, { ...await runOne(t, "survey"), observation: { questions } });
     return { t, app };
@@ -396,20 +382,10 @@ describe("the test fill", () => {
     const session = await startOn(t, inc.id);
     await t.mutation(internal.improve.lab.say, { session: session.id, text: "the city list opens late" });
     expect((await t.query(internal.improve.research.repairs, {})).open).toMatchObject([{ now: `${nameOf(session.id)} is working on it`, agent: { lastSaid: "the city list opens late" } }]);
-    const evaluationId = await t.run((ctx) => ctx.db.insert("evaluations", { candidate: "v2", current: "v1", note: "", repeats: 3, forms: [inc.formId], incidentId: inc.id, status: "done", verdict: { kept: true, reasons: [] } }));
-    await t.mutation(internal.improve.lab.setBase, { sha: "v2" });
-    expect(await t.mutation(internal.improve.incidents.confirmFillFix, { evaluationId, base: "v2" })).toBe(true);
+    const evaluationId = await t.run((ctx) => ctx.db.insert("evaluations", { candidate: "v2", current: "v1", note: "", forms: [inc.formId], incidentId: inc.id, status: "done", verdict: { kept: true, reasons: [] } }));
+    await t.mutation(internal.improve.evaluations.wentLive, { evaluationId, sha: "v2" });
     expect((await news(t)).at(-1)).toEqual({ id: app.id, what: "fillFixed" });
     expect((await t.query(internal.improve.research.repairs, {}))).toMatchObject({ open: [], closedThisWeek: [{ form: url }] });
-  });
-
-  it("takes a form out of the held-out set when it fails, and leaves it there when it works", async () => {
-    for (const pass of [0, 1] as const) {
-      const { t } = await read(true);
-      await answered(t, (await asked(t))[0]);
-      await t.mutation(api.shared.runs.finish, { ...await runOne(t, "fill"), result: result(pass, pass) });
-      expect(await t.run(async (ctx) => (await ctx.db.query("forms").first())!.holdout)).toBe(pass === 1);
-    }
   });
 
   it("leaves the core's own failure to the owner", async () => {
@@ -423,7 +399,7 @@ describe("the test fill", () => {
   it("happens only for a form the applicant is applying on, while research is on", async () => {
     const { t } = await setup();
     const formId = await form(t, url);
-    const survey = async () => t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "queued", version: "v1", secret: "s", holdout: false, formId, files: [] }));
+    const survey = async () => t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "queued", version: "v1", secret: "s", formId, files: [] }));
     await t.mutation(api.shared.runs.finish, { ...(await claim(t, await survey())), observation: { questions } });
     expect(await asked(t)).toEqual([]);
     await t.mutation(internal.apply.applicant.track, { url }); // already read, so it is tried now
@@ -457,7 +433,7 @@ const queuedSurveys = async (t: T) => (await queued(t)).filter((r: { kind: strin
     const { t } = await setup();
     const practised = async (address: string, found: object) => {
       const formId = await form(t, address);
-      const run = await t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "queued", version: "v1", secret: "s", holdout: false, formId, files: [] }));
+      const run = await t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "queued", version: "v1", secret: "s", formId, files: [] }));
       await t.mutation(api.shared.runs.finish, { ...(await claim(t, run)), ...found });
       return t.mutation(internal.apply.applicant.track, { url: address });
     };
@@ -561,9 +537,9 @@ const queuedSurveys = async (t: T) => (await queued(t)).filter((r: { kind: strin
   it("is never opened by an evaluation's or a trial's survey", async () => {
     const { t } = await waiting(); // its own survey stays queued
     const formId = await t.run(async (ctx) => (await ctx.db.query("forms").first())!._id);
-    const evaluationId = await t.run((ctx) => ctx.db.insert("evaluations", { candidate: "v2", current: "v1", note: "", repeats: 2, forms: [formId], status: "running" }));
-    for (const extra of [{ trial: true }, { evaluationId, side: "candidate" as const, repeat: 0 }]) {
-      const runId = await t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "queued", version: "v2", secret: "s", holdout: false, formId, files: [], ...extra }));
+    const evaluationId = await t.run((ctx) => ctx.db.insert("evaluations", { candidate: "v2", current: "v1", note: "", forms: [formId], status: "running" }));
+    for (const extra of [{ trial: true }, { evaluationId, side: "candidate" as const }]) {
+      const runId = await t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "queued", version: "v2", secret: "s", formId, files: [], ...extra }));
       await t.mutation(api.shared.runs.finish, { ...(await claim(t, runId)), error: "no form found" });
     }
     expect(await t.query(internal.improve.incidents.queue, {})).toEqual([]);
@@ -697,6 +673,8 @@ describe("research sessions", () => {
   });
 
   it("stay within the day's limit, with their runs, while applicants' own runs go on", async () => {
+    vi.useFakeTimers(); // so that the boxes it starts never run
+    try {
     const { t, busy } = await incidents();
     const cost = (usd: number, trigger: "research" | "asked") => t.run((ctx) => ctx.db.insert("costs", { trigger, what: "model", usd }));
     await cost(50, "asked"); // what applicants use is not research
@@ -707,7 +685,7 @@ describe("research sessions", () => {
     await t.mutation(internal.improve.research.spent, { id: s.id, costUsd: 1.5, tokens: { input: 1, cached: 0, output: 1 } });
     expect(await t.run((ctx) => ctx.db.get(s.id))).toMatchObject({ status: "ended", outcome: "the day's spending limit reached", costUsd: 1.5 });
     expect(await start(t)).toBeNull();
-    const run = { kind: "survey" as const, status: "queued" as const, version: "v1", secret: "s", holdout: false, formId: busy.formId, files: [] };
+    const run = { kind: "survey" as const, status: "queued" as const, version: "v1", secret: "s", formId: busy.formId, files: [] };
     const trial = await t.run((ctx) => ctx.db.insert("runs", { ...run, trial: true, why: "research" }));
     const own = await t.run((ctx) => ctx.db.insert("runs", { ...run, why: "asked" }));
     const status = (id: Id<"runs">) => t.run(async (ctx) => (await ctx.db.get(id))!.status);
@@ -717,20 +695,20 @@ describe("research sessions", () => {
     vi.stubEnv("RESEARCH_DAY_USD", "100");
     await t.mutation(internal.shared.runs.launch, {});
     expect(await status(trial)).toBe("running");
-    vi.unstubAllEnvs();
+    } finally { vi.useRealTimers(); vi.unstubAllEnvs(); }
   });
 
-  it("reach the core with their token alone, which never shows a held-out run and stops working when they end", async () => {
+  it("reach the core with their token alone, which never shows an applicant's run and stops working when they end", async () => {
     const { t } = await incidents();
-    const held = await form(t, "https://jobs.example.com/acme/60", true);
-    const hidden = await t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "done", version: "v1", secret: "run-secret", holdout: true, formId: held, files: [] }));
+    const hidden = await t.run(async (ctx) => { const app = (await ctx.db.query("applications").first())!;
+      return ctx.db.insert("runs", { kind: "fill", status: "done", version: "v1", secret: "run-secret", applicationId: app._id, formId: app.formId, files: [] }); });
     const s = (await start(t))!;
     const core = (path: string, body?: object, token = `${s.id}.${s.secret}`) =>
       t.fetch(`/research/${path}`, { method: body ? "POST" : "GET", body: body && JSON.stringify(body), headers: { authorization: `Bearer ${token}` } });
     expect((await core("status", undefined, `${s.id}.guess`)).status).toBe(401);
     expect(await (await core("status")).json()).toMatchObject({ current: "v1", session: { id: s.id, spentUsd: 0 } });
     const runs = await (await core("data/runs.json")).text();
-    expect(runs).not.toMatch(new RegExp(`${hidden}|${held}|secret`));
+    expect(runs).not.toMatch(new RegExp(`${hidden}|secret`));
     expect((await core(`data/runs/${hidden}/`)).status).toBe(400);
     expect(await (await core("data")).json()).toMatchObject({ tables: expect.arrayContaining(["runs.json", "sessions.json"]) });
     await core("post", { text: "a combobox" });
@@ -739,14 +717,30 @@ describe("research sessions", () => {
     expect((await core("status")).status).toBe(401);
   });
 
-  it("evaluate a session's fix on the incident's form, with at least 3 repeats, and start no session while it runs", async () => {
-    const { t, busy } = await incidents();
-    const other = await form(t, "https://jobs.example.com/acme/40");
-    const e = await t.mutation(internal.improve.evaluations.requestEvaluation, { candidate: "v2", note: "combobox", forms: [other], repeats: 2, incidentId: busy.id });
-    const ev = (await t.run((ctx) => ctx.db.get(e)))!;
-    expect(ev).toMatchObject({ forms: [busy.formId, other], repeats: 3, incidentId: busy.id });
-    await t.run(async (ctx) => { for (const i of await ctx.db.query("incidents").collect()) if (i._id !== busy.id) await ctx.db.patch(i._id, { restUntil: Date.now() + 3_600_000 }); });
+  it("start none on an incident whose fix is being tested, and take one test at a time", async () => {
+    const { t, busy, quiet } = await incidents();
+    const ask = () => t.mutation(internal.improve.evaluations.requestEvaluation, { candidate: "v2", note: "combobox", incidentId: busy.id });
+    await ask();
+    await expect(ask()).rejects.toThrow(/being tested/);
+    await t.run((ctx) => ctx.db.patch(quiet.id, { restUntil: Date.now() + 3_600_000 }));
     expect(await start(t)).toBeNull();
+  });
+
+  it("tell the applicant once when they get nowhere, and at once when the cause is in the core", async () => {
+    const { t, busy } = await incidents();
+    const told = async () => (await news(t)).filter((n) => n.what === "fixStuck").length;
+    for (let n = 1; n <= 4; n++) {
+      const s = await startOn(t, busy.id);
+      await t.mutation(internal.improve.research.stop, { id: s.id, summary: "the list never opens" });
+      expect(await told()).toBe(n < 3 ? 0 : 1);
+      await t.run((ctx) => ctx.db.patch(busy.id, { restUntil: undefined }));
+    }
+    expect((await t.query(internal.improve.research.repairs, {})).open[0]).toMatchObject({ stuck: expect.stringMatching(/tried 3 times.*the list never opens/) });
+
+    const other = await incidents(), s = await startOn(other.t, other.busy.id);
+    await other.t.mutation(internal.improve.lab.reportProblem, { session: s.id, text: "every question is recorded as hidden" });
+    expect((await news(other.t)).at(-1)!.what).toBe("fixStuck");
+    expect((await other.t.query(internal.improve.research.repairs, {})).needAPerson).toMatchObject([{ problem: expect.stringMatching(/recorded as hidden/) }]);
   });
 
   it("put only public facts on the issue, not that anyone is applying there", async () => {
@@ -774,7 +768,7 @@ describe("research sessions", () => {
     expect(await r.json()).toMatchObject({ error: expect.stringMatching(/where they are applying/) });
   });
 
-  it("read only the owner's and the app's comments, and evaluate only this repository's branches", async () => {
+  it("read only the owner's and the app's comments, and test only this repository's branches", async () => {
     const { t, busy } = await incidents();
     await t.mutation(internal.improve.incidents.setIssue, { id: busy.id, issue: 7, private: false });
     const s = await startOn(t, busy.id), headers = { authorization: `Bearer ${s.id}.${s.secret}` };
@@ -787,12 +781,13 @@ describe("research sessions", () => {
     try {
       const issue = await (await t.fetch("/research/issue", { headers })).json();
       expect(issue.comments.map((c: { author: string }) => c.author)).toEqual(["owner", "app"]);
-      const r = await t.fetch("/research/evaluate", { method: "POST", headers, body: JSON.stringify({ pr: 3, forms: [], repeats: 2 }) });
+      const r = await t.fetch("/research/evaluate", { method: "POST", headers, body: JSON.stringify({ pr: 3 }) });
       expect(await r.json()).toMatchObject({ error: expect.stringMatching(/someone else's copy/) });
     } finally { vi.unstubAllGlobals(); vi.stubEnv("RESEARCHER_APP_ID", ""); }
   });
 
   it("keep GitHub's issues in step: opened, reopened if someone else closes one, closed when resolved; and refuse a leak in a session's comment", async () => {
+    vi.useFakeTimers(); // so that the session it starts never runs
     const { t, busy } = await incidents();
     const issues: any[] = [], said: string[] = [];
     vi.stubEnv("GITHUB_TOKEN", "owner"); vi.stubEnv("SECRETARY_IMAGE", "secretary:test");
@@ -843,219 +838,184 @@ describe("research sessions", () => {
       await close({ private: false });
       await sync();
       expect(said.at(-1)).toMatch(/Closed by Secretary: the listing closed/);
-    } finally { vi.unstubAllGlobals(); vi.stubEnv("GITHUB_TOKEN", ""); vi.stubEnv("SECRETARY_IMAGE", ""); }
-  });
-
-  it("take a held-out form out of the held-out set when an applicant is waiting on it", async () => {
-    const { t } = await setup();
-    const held = await form(t, "https://jobs.example.com/acme/50", true);
-    await t.run(async (ctx) => {
-      await ctx.db.insert("applications", { url: "https://jobs.example.com/acme/50", formId: held, state: { kind: "observing" } }); });
-    const runId = await t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "queued", version: "v1", secret: "s", holdout: true, formId: held, files: [] }));
-    await t.mutation(api.shared.runs.finish, { ...(await claim(t, runId)), error: "no form found" });
-    expect(await t.run(async (ctx) => [(await ctx.db.get(held))!.holdout, (await ctx.db.get(runId))!.holdout])).toEqual([false, false]);
+    } finally { vi.useRealTimers(); vi.unstubAllGlobals(); vi.stubEnv("GITHUB_TOKEN", ""); vi.stubEnv("SECRETARY_IMAGE", ""); }
   });
 });
 
 describe("the form pool", () => {
-  it("names application systems, and holds out one form of every system that reaches three", async () => {
+  it("names application systems, and keeps one form for each address", async () => {
     expect(systemOf("https://job-boards.greenhouse.io/acme/jobs/1")).toBe("greenhouse");
     expect(systemOf("https://jobs.lever.co/acme/1/apply")).toBe("lever");
     expect(systemOf("https://careers.example.com/x")).toBe("example");
     const { t } = await setup();
-    const ids = [];
-    for (let i = 0; i < 6; i++) ids.push(await t.mutation(internal.improve.lab.addForm, { url: `https://jobs.lever.co/acme/${i}` }));
-    const forms = await t.run((ctx) => ctx.db.query("forms").collect());
-    expect(forms.slice(0, 3).some((f) => f.holdout)).toBe(true);
-    expect(ids.filter((r) => r.heldOut).length).toBe(forms.filter((f) => f.holdout).length);
-    expect(ids.every((r) => r.heldOut ? !("id" in r) : "id" in r)).toBe(true); // a held-out form's id is never given out
+    const add = () => t.mutation(internal.improve.lab.addForm, { url: "https://jobs.lever.co/acme/1" });
+    expect(await add()).toEqual(await add());
   });
 });
 
-describe("the researcher's view", () => {
-  it("never shows a held-out form, its observation or its runs", async () => {
+describe("the test of a fix", () => {
+  type Run = { version: string; kind: string; formId: Id<"forms"> };
+  const good = { result: result(1, 1) }, bad = { result: result(0, 0.5) };
+  /** An incident on one form, and others that work, of which the fills are on record. */
+  async function broken(worked: string[] = []) {
     const { t } = await setup();
-    const open = await form(t, "https://jobs.example.com/acme/1");
-    const held = await form(t, "https://jobs.example.com/acme/2", true);
-    for (const formId of [open, held]) await t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "queued", version: "v1", secret: "s", holdout: formId === held, formId, files: [] }));
-    const v = await t.query(internal.improve.lab.view, {});
-    expect(v.forms.map((f: { id: string }) => f.id)).toEqual([open]);
-    expect(v.runs.map((r: { formId: string }) => r.formId)).toEqual([open]);
-    expect(JSON.stringify(v)).not.toContain(held);
-    await expect(t.query(internal.improve.lab.trialObservation, { version: "v2", formId: held })).rejects.toThrow(/no such form/);
-    await expect(t.mutation(internal.improve.lab.trial, { version: "v2", kind: "survey", formId: held })).rejects.toThrow(/no such form/);
-  });
-});
-
-describe("evaluations", () => {
-  type Side = "current" | "candidate";
-  /** Finish every queued run of the kind, each side's result as given, per form; answers how many there were. */
-  async function finishAll(t: T, kind: "survey" | "fill", res: (side: Side, form: Id<"forms">) => object) {
-    const waiting = (await queued(t)).filter((r: { kind: string }) => r.kind === kind);
-    for (const { id } of waiting) {
-      const r = await claim(t, id);
-      const run = (await t.run((ctx) => ctx.db.get(id)))!;
-      expect(run.version).toBe(run.side === "current" ? "v1" : "v2");
-      await t.mutation(api.shared.runs.finish, { ...r, ...res(run.side!, run.formId) });
+    const target = await form(t, "https://jobs.lever.co/acme/broken"), others: Id<"forms">[] = [];
+    for (const url of worked) others.push(await form(t, url));
+    for (const formId of others) await fillOn(t, formId, good);
+    const incidentId = await t.run((ctx) => ctx.db.insert("incidents", { formId: target, kind: "fill", status: "open", version: "v1", problem: "x", failures: 1, sessions: 1, restUntil: Date.now() + 3_600_000 }));
+    const test = (more: object = { candidate: "v2", pr: 7 }) => t.mutation(internal.improve.evaluations.requestEvaluation, { note: "the list opens late", incidentId, ...more });
+    return { t, target, others, incidentId, test };
+  }
+  const fillOn = (t: T, formId: Id<"forms">, end: object, more: object = {}) =>
+    t.run((ctx) => ctx.db.insert("runs", { kind: "fill", status: "done", version: "v1", secret: "s", formId, files: [], endedAt: Date.now(), ...end, ...more }));
+  const get = (t: T, id: Id<"evaluations">) => t.run(async (ctx) => (await ctx.db.get(id))!);
+  /** Do every run until none is left, each ending as `ends` says (a survey reads the form unless it says otherwise), with test data made at once. The runs, in order. */
+  async function play(t: T, ends: (r: Run) => object) {
+    const did: Run[] = [];
+    for (let q; (q = (await queued(t))[0]);) {
+      const r = (await t.run((ctx) => ctx.db.get(q.id)))!, end = ends(r) as Record<string, unknown>;
+      did.push({ version: r.version, kind: r.kind, formId: r.formId });
+      await t.mutation(api.shared.runs.finish, { ...await claim(t, q.id), ...(r.kind === "fill" ? end : end.result ? { observation: { questions } } : end) });
+      const surveys = await t.run(async (ctx) => (await ctx.db.query("observations").collect()).map((o) => o.runId));
+      for (const surveyId of surveys) await t.mutation(internal.improve.evaluations.prepared, { surveyId, packet: { schema: "s", answers: {}, files: {} } }); // asked again: nothing more
     }
-    return waiting.length;
+    return did;
   }
-  /** testdata.ts's part: a packet for every schema of each form waiting for data. */
-  async function data(t: T) {
-    for (const e of await t.run((ctx) => ctx.db.query("evaluations").collect()))
-      for (const formId of e.forms.filter((f: Id<"forms">) => e.steps?.[f] === "data")) {
-        const schemas = await t.query(internal.improve.evaluations.needData, { evaluationId: e._id, formId });
-        await t.mutation(internal.improve.evaluations.prepared, { evaluationId: e._id, stage: e.stage!, formId, packets: schemas.map((x: { schema: string }) => ({ schema: x.schema, answers: {}, files: {} })) });
-      }
-  }
-  const read = () => ({ observation: { questions } });
-  async function stage(t: T, fills: (side: Side, form: Id<"forms">) => object) {
-    const surveys = await finishAll(t, "survey", read);
-    await data(t);
-    return { surveys, fills: await finishAll(t, "fill", fills) };
-  }
-  const get = (t: T, id: Id<"evaluations">) => t.run((ctx) => ctx.db.get(id));
+  const lever = (n: number) => `https://jobs.lever.co/acme/${n}`;
 
-  it("screens on 1-5 visible forms, and checks repeats and the current version", async () => {
-    const { t } = await setup();
-    const a = await form(t, "https://jobs.lever.co/acme/1");
-    const h = await form(t, "https://jobs.lever.co/acme/2", true);
-    const ask = (x: object) => t.mutation(internal.improve.evaluations.requestEvaluation, { candidate: "v2", note: "x", forms: [a], repeats: 2, ...x });
-    await expect(ask({ repeats: 1 })).rejects.toThrow(/at least 2/);
-    await expect(ask({ candidate: "v1" })).rejects.toThrow(/current/);
-    await expect(ask({ forms: [h] })).rejects.toThrow(/no such form/);
-    await expect(ask({ forms: [] })).rejects.toThrow(/1 to 5 forms/);
-    const id = await ask({ pr: 7 });
-    expect(await t.run((ctx) => ctx.db.get(id))).toMatchObject({ stage: "screen", forms: [a], pr: 7 });
-  });
-
-  it("stops at the screen when the candidate is worse there, with the text for the pull request", async () => {
-    const { t } = await setup();
-    const a = await form(t, "https://jobs.example.com/acme/1");
-    const id = await t.mutation(internal.improve.evaluations.requestEvaluation, { candidate: "v2", pr: 7, note: "x", forms: [a], repeats: 2 });
-    expect(await stage(t, (side) => side === "candidate" ? { error: "run.ts exited with 1" } : { result: result(1, 1) })).toEqual({ surveys: 2, fills: 4 });
-    expect((await t.query(internal.improve.lab.view, {})).thread.at(-1)!.text).toMatch(new RegExp(`${id}.*not kept at the screen`));
-    expect(await queued(t)).toEqual([]);
-    const e = (await t.query(internal.improve.lab.view, {})).evaluations[0];
-    expect(e).toMatchObject({ status: "done", verdict: { kept: false, reasons: ["screen: worse on pass (mean difference per form -1.000)"] } });
-  });
-
-  it("goes from the screen to the exam, keeps a candidate better at p <= 0.05, and sees the merge", async () => {
-    const { t } = await setup();
-    const forms = [];
-    for (let i = 0; i < 5; i++) forms.push(await form(t, `https://jobs.lever.co/acme/${i}`));
-    const h = await form(t, "https://jobs.lever.co/acme/h", true);
-    await form(t, "https://boards.greenhouse.io/other/1", true); // a system with no visible form: not in the exam
-    const id = await t.mutation(internal.improve.evaluations.requestEvaluation, { candidate: "v2", pr: 7, note: "better fills", forms: [forms[0]], repeats: 2 });
-    const better = (side: Side) => ({ result: side === "candidate" ? result(1, 1) : result(0, 0.5) });
-    expect(await stage(t, better)).toEqual({ surveys: 2, fills: 4 });
-    const exam = (await get(t, id))!;
-    expect(exam).toMatchObject({ status: "running", stage: "full" });
-    expect([...exam.forms].sort()).toEqual([...forms, h].sort());
-    expect(JSON.stringify((await t.query(internal.improve.lab.view, {})).evaluations)).not.toContain(h); // nor while it runs
-    expect(await stage(t, (side, f) => f === h ? { result: result(1, 1) } : better(side))).toEqual({ surveys: 12, fills: 24 });
+  it("fills the broken form three times and the ones that work once, by the fix alone, and keeps it", async () => {
+    const { t, target, others, test } = await broken([lever(1), "https://jobs.ashbyhq.com/acme/1"]);
+    const id = await test();
+    await t.mutation(internal.improve.lab.setBase, { sha: "v1b" }); // other code goes live meanwhile
+    const did = await play(t, () => good);
+    expect(did.every((r) => r.version === "v2")).toBe(true);
+    const fills = (f: Id<"forms">) => did.filter((r) => r.kind === "fill" && r.formId === f).length;
+    expect([target, ...others].map(fills)).toEqual([3, 1, 1]);
     expect(await get(t, id)).toMatchObject({ status: "done", verdict: { kept: true, reasons: [] } });
-    let v = await t.query(internal.improve.lab.view, {});
-    expect(v.thread.map((m: { text: string }) => m.text).join("\n")).toMatch(/passed the screen[\s\S]*: KEPT\./);
-    expect(v.status.current).toBe("v1"); // the core does not merge
-    await t.mutation(internal.improve.lab.setBase, { sha: "m1" }); // the core read the base branch after the merge
-    v = await t.query(internal.improve.lab.view, {});
-    expect(v.status.current).toBe("m1");
-    expect(v.thread.at(-1)!.text).toMatch(/base branch moved to m1/);
-    expect(Object.keys(v)).not.toContain("prs"); // pull requests live on GitHub
-    expect(JSON.stringify(v.evaluations)).not.toContain(h); // the held-out form stays hidden
   });
 
-  it("sets an exam of ten forms however many there are, the same one if asked again, another for another incident", async () => {
-    const { t } = await setup();
-    const make = async (system: string, n: number, holdout = false) => { const ids = []; for (let i = 0; i < n; i++) ids.push(await form(t, `https://jobs.${system}.com/${holdout ? "h" : "v"}/${i}`, holdout)); return ids; };
-    const visible = [...await make("one", 20), ...await make("two", 20), ...await make("three", 1)], hidden = await make("one", 6, true);
-    const incident = (formId: Id<"forms">) => t.run((ctx) => ctx.db.insert("incidents", { formId, status: "open", version: "v1", problem: "", failures: 1 }));
-    const exam = (incidentId: Id<"incidents">) => t.run(async (ctx) => (await examForms(ctx as any, { _id: "e" as any, incidentId })).map((f) => f._id));
-    const x = await incident(visible[0]), first = await exam(x);
-    expect(first).toHaveLength(10);
-    expect(new Set(first).size).toBe(10);
-    expect(first[0]).toBe(visible[0]);
-    expect(first.filter((f) => hidden.includes(f))).toHaveLength(3);
-    expect(first).toContain(visible[40]); // the system with a single form is not crowded out
-    expect(await exam(x)).toEqual(first);
-    expect(await exam(await incident(visible[0]))).not.toEqual(first);
-    await t.run((ctx) => ctx.db.patch(first[1], { closed: "gone" }));
-    const after = await exam(x);
-    expect(after).toHaveLength(10);
-    expect(after).not.toContain(first[1]);
+  it("does not keep a fix that fills its form right only sometimes, and lets the next session start at once", async () => {
+    const { t, incidentId, test } = await broken();
+    const id = await test();
+    let n = 0;
+    await play(t, (r) => r.kind === "fill" && ++n === 2 ? bad : good);
+    expect(await get(t, id)).toMatchObject({ verdict: { kept: false, reasons: [expect.stringMatching(/right 2 of 3 times/)] } });
+    expect((await t.run((ctx) => ctx.db.get(incidentId)))!.restUntil).toBeUndefined();
   });
 
-  it("lets GitHub merge only what was kept, and leaves a change to the researcher to the owner", async () => {
-    const { t } = await setup();
-    let files = [{ filename: "workspace/fill.ts" }];
-    const sent: { path: string; body: any }[] = [];
-    vi.stubGlobal("fetch", async (url: string, o: RequestInit) => {
-      const path = new URL(url).pathname.replace("/repos/owner/copy", "");
-      if (path.startsWith("/compare/")) return Response.json({ behind_by: 0, files });
-      sent.push({ path, body: JSON.parse(String(o.body)) });
-      return Response.json({});
-    });
-    const verdict = async (kept?: boolean) => {
-      sent.length = 0;
-      await t.action(internal.improve.issues.verdict, { pr: 7, sha: "abc", text: "said", kept });
-      return sent.filter((x) => x.path === "/statuses/abc").map((x) => [x.body.context, x.body.state]);
+  it("takes a clean fill only: nothing left out that the checker saw", async () => {
+    const { t, test } = await broken();
+    const id = await test();
+    await play(t, () => ({ result: { ...result(1, 1), unobservedControls: 1 } }));
+    expect((await get(t, id)).verdict!.kept).toBe(false);
+  });
+
+  it("gives a form that worked a second try, then asks whether the current version still can", async () => {
+    const outcome = async (ends: (r: Run, nth: number) => object) => {
+      const { t, others, test } = await broken([lever(1)]);
+      const id = await test();
+      let n = 0;
+      const did = await play(t, (r) => r.formId !== others[0] ? good : ends(r, r.kind === "fill" ? ++n : n));
+      return { kept: (await get(t, id)).verdict!.kept, tries: did.filter((r) => r.kind === "survey" && r.formId === others[0]).map((r) => r.version), closed: await t.run(async (ctx) => (await ctx.db.get(others[0]))!.closed ?? null) };
     };
+    expect(await outcome((r, n) => r.kind === "fill" && n === 1 ? bad : good)).toMatchObject({ kept: true, tries: ["v2", "v2"] }); // bad luck
+    expect(await outcome((r) => r.version === "v2" && r.kind === "fill" ? bad : good)).toMatchObject({ kept: false, tries: ["v2", "v2", "v1"] }); // it broke it
+    expect(await outcome((r) => r.kind === "fill" ? bad : good)).toMatchObject({ kept: true, tries: ["v2", "v2", "v1"] }); // the site changed
+    expect(await outcome((r) => r.version === "v2" ? { closed: "gone" } : good)).toMatchObject({ kept: false, closed: null }); // a fix cannot call a form closed
+    expect(await outcome(() => ({ closed: "gone" }))).toMatchObject({ kept: true, closed: "gone" });
+  });
+
+  it("chooses forms that work: by the last fill of the current version, two of the same system first, open ones only", async () => {
+    const { t, target } = await broken();
+    const add = async (url: string, end: object, more: object = {}) => { const f = await form(t, url); await fillOn(t, f, end, more); return f; };
+    const evaluationId = (kept: boolean) => t.run((ctx) => ctx.db.insert("evaluations", { candidate: "v0", current: "v", note: "", forms: [], status: "done", verdict: { kept, reasons: [] } }));
+    const fixed = await add(lever(1), good, { side: "candidate", evaluationId: await evaluationId(true) }); // its fix went live
+    await add(lever(2), good, { side: "candidate", evaluationId: await evaluationId(false) });
+    await add(lever(3), good, { trial: true });
+    await fillOn(t, await add(lever(4), good), bad); // it no longer does
+    await t.run((ctx) => ctx.db.query("forms").collect()).then(async () => { const f = await add(lever(5), good); await t.run((ctx) => ctx.db.patch(f, { closed: "gone" })); });
+    const a = await add(lever(6), good), b = await add(lever(7), good), other = await add("https://jobs.ashbyhq.com/acme/1", good);
+    expect(await t.run((ctx) => working(ctx as any, target))).toEqual([b, a, other]);
+    await t.run((ctx) => ctx.db.patch(other, { closed: "gone" }));
+    expect(await t.run((ctx) => working(ctx as any, target))).toEqual([b, a, fixed]);
+  });
+
+  it("tests the current version on the incident's form alone, and closes the incident if it works by now", async () => {
+    const { t, target, incidentId, test } = await broken([lever(1)]);
+    await test({});
+    const did = await play(t, () => good);
+    expect(did.map((r) => [r.version, r.formId])).toEqual(Array(4).fill(["v1", target]));
+    expect((await t.run((ctx) => ctx.db.get(incidentId)))!.status).toBe("closed");
+    await expect(test()).rejects.toThrow(/closed/);
+  });
+
+  it("does a run the core broke once more, then leaves the form out, or voids the test of the form it is for", async () => {
+    const { t, others, test } = await broken([lever(1)]);
+    const id = await test();
+    const did = await play(t, (r) => r.formId === others[0] ? { coreError: "checker crashed" } : good);
+    expect(did.filter((r) => r.formId === others[0])).toHaveLength(2);
+    expect((await get(t, id)).verdict!.kept).toBe(true);
+    const again = await broken(), void_ = await again.test();
+    let n = 0;
+    await play(again.t, (r) => r.kind === "fill" && ++n > 2 ? { coreError: "checker crashed" } : good);
+    expect((await get(again.t, void_)).status).toBe("void");
+    expect(await again.t.run(async (ctx) => (await ctx.db.query("reports").collect()).map((r) => r.text).join())).toMatch(/checker crashed/);
+  });
+
+  it("drops what the test before this one left waiting", async () => {
+    const { t, target, test } = await broken([lever(1)]), id = await test();
+    await t.run((ctx) => ctx.db.patch(id, { stage: "full" }));
+    await t.mutation(api.shared.runs.finish, { ...await runOne(t, "survey"), observation: { questions } });
+    expect(await queued(t)).toEqual([]);
+    expect(await get(t, id)).toMatchObject({ status: "void", forms: [target, expect.anything()] });
+    await test(); // it can be asked for again
+  });
+
+  it("fails a try whose reading nobody could answer, and gives up on data that never comes", async () => {
+    vi.useFakeTimers(); vi.stubEnv("SECRETARY_IMAGE", "secretary:test"); // so that what is scheduled never runs
     try {
-      expect(await verdict()).toEqual([]); // past the screen: nothing is decided yet
-      expect(await verdict(false)).toEqual([["secretary/exam", "failure"]]);
-      expect(await verdict(true)).toEqual([["secretary/exam", "success"]]);
-      files = [{ filename: "workspace/fill.ts" }, { filename: "workspace/research.ts" }];
-      expect(await verdict(true)).toEqual([["secretary/exam", "pending"]]);
-      expect(sent.at(-1)!.body.body).toMatch(/the owner decides/);
-    } finally { vi.unstubAllGlobals(); }
+      for (const late of [false, true]) {
+        const { t, test } = await broken(), id = await test();
+        const { id: surveyId, secret } = await runOne(t, "survey");
+        await t.mutation(api.shared.runs.finish, { id: surveyId, secret, observation: { questions } });
+        if (late) { await t.mutation(internal.improve.evaluations.dataLate, { surveyId, tries: 4 }); expect((await get(t, id)).status).toBe("running"); await t.mutation(internal.improve.evaluations.dataLate, { surveyId, tries: 5 }); }
+        else await t.mutation(internal.improve.evaluations.prepared, { surveyId });
+        expect((await get(t, id)).status).toBe(late ? "void" : "done");
+      }
+    } finally { vi.useRealTimers(); vi.unstubAllEnvs(); }
   });
 
-  it("voids an evaluation when the core fails", async () => {
-    const { t } = await setup();
-    const a = await form(t, "https://jobs.example.com/acme/1");
-    const id = await t.mutation(internal.improve.evaluations.requestEvaluation, { candidate: "v2", note: "y", forms: [a], repeats: 2 });
-    await finishAll(t, "survey", (side) => side === "current" ? { coreError: "checker crashed" } : read());
-    const owner = await t.query(internal.improve.lab.ownerStatus, {});
-    expect(owner.reports.join()).toMatch(/void: the sealed core failed \(run \w+: checker crashed\)/);
-    expect(owner.evaluations.find((e: { _id: string }) => e._id === id)!.status).toBe("void");
-  });
-
-  it("asks for one packet per schema, once, and scores a side that could not be answered zero", async () => {
-    const { t } = await setup();
-    const a = await form(t, "https://jobs.example.com/acme/1");
-    const id = await t.mutation(internal.improve.evaluations.requestEvaluation, { candidate: "v2", note: "y", forms: [a], repeats: 2 });
-    await finishAll(t, "survey", (side) => ({ observation: { questions: side === "current" ? questions : questions.slice(0, 1) } }));
-    const need = await t.query(internal.improve.evaluations.needData, { evaluationId: id, formId: a });
-    expect(need).toHaveLength(2);
-    const mine = need.find((x: { questions: unknown[] }) => x.questions.length === questions.length)!; // only the current side's could be answered
-    const packets = { evaluationId: id, stage: "screen" as const, formId: a, packets: [{ schema: mine.schema, answers: {}, files: {} }] };
-    await t.mutation(internal.improve.evaluations.prepared, packets);
-    await t.mutation(internal.improve.evaluations.prepared, packets); // made twice
-    await t.mutation(internal.improve.evaluations.noData, { evaluationId: id, stage: "screen", formId: a, reason: "late" }); // the data came: nothing to void
-    expect(await finishAll(t, "fill", () => ({ result: result(1, 1) }))).toBe(2);
-    expect(await get(t, id)).toMatchObject({ status: "done", verdict: { kept: false } });
-  });
-
-  it("drops a form both sides found closed, and voids an evaluation whose run died", async () => {
-    const { t } = await setup();
-    const [a, b] = [await form(t, "https://jobs.example.com/acme/1"), await form(t, "https://jobs.example.com/acme/2")];
-    const id = await t.mutation(internal.improve.evaluations.requestEvaluation, { candidate: "v2", note: "y", forms: [a, b], repeats: 2 });
-    await finishAll(t, "survey", (_side, f) => f === a ? { closed: "No longer open." } : read());
-    expect(await get(t, id)).toMatchObject({ stage: "screen", forms: [b], steps: { [b]: "data" } });
-    await data(t);
-    const [fill] = await queued(t);
-    await claim(t, fill.id);
-    await t.run((ctx) => ctx.db.patch(fill.id, { claimedAt: 0 }));
-    await t.mutation(internal.shared.runs.expire, {});
-    expect(await get(t, id)).toMatchObject({ status: "void" });
+  it("merges what passed and makes it the current version, and says so when GitHub won't", async () => {
+    for (const merges of [true, false]) {
+      const { t, incidentId, test } = await broken();
+      const evaluationId = await test();
+      await play(t, () => good);
+      const sent: string[] = [], said: string[] = [];
+      vi.stubGlobal("fetch", async (url: string, o: RequestInit) => {
+        const path = new URL(url).pathname.replace("/repos/owner/copy", ""), body = o.body ? JSON.parse(String(o.body)) : null;
+        sent.push(`${path} ${body?.state ?? ""}`.trim());
+        if (path.endsWith("/comments")) said.push(body.body);
+        if (path.endsWith("/merge")) return merges ? Response.json({ sha: "v3", merged: true }) : new Response("no", { status: 405 });
+        return Response.json({ merged: false, mergeable: false, head: { sha: "v2" } });
+      });
+      try {
+        await t.action(internal.improve.issues.verdict, { evaluationId, pr: 7, sha: "v2", text: "said", kept: true });
+        expect(sent.slice(0, 2)).toEqual(["/statuses/v2 success", "/pulls/7/merge"]); // its status first
+        expect((await t.query(internal.improve.lab.view, {})).status.current).toBe(merges ? "v3" : "v1");
+        expect((await t.run((ctx) => ctx.db.get(incidentId)))!).toMatchObject(merges ? { status: "closed" } : { status: "open" });
+        expect((await get(t, evaluationId)).verdict!.kept).toBe(merges);
+        expect(said[0]).toMatch(merges ? /live now/ : /could not be merged: it conflicts/);
+        sent.length = 0;
+        await t.action(internal.improve.issues.verdict, { evaluationId, pr: 7, sha: "v2", text: "said", kept: false });
+        expect(sent).toEqual(["/statuses/v2 failure", "/issues/7/comments"]);
+      } finally { vi.unstubAllGlobals(); }
+    }
   });
 
   it("runs a trial once, never scored, never serving applicants", async () => {
     const { t } = await setup();
     const app = await t.mutation(internal.apply.applicant.track, { url: "https://jobs.example.com/acme/5" });
     const formId = await t.run(async (ctx) => (await ctx.db.get(app.id))!.formId);
-    await t.run((ctx) => ctx.db.patch(formId, { holdout: false }));
     const runId = await t.mutation(internal.improve.lab.trial, { version: "v2", kind: "survey", formId });
     const r = await claim(t, runId);
     await t.mutation(api.shared.runs.finish, { ...r, observation: { questions } });
@@ -1063,19 +1023,6 @@ describe("evaluations", () => {
     expect(await t.query(internal.improve.lab.trialObservation, { version: "v2", formId })).toMatchObject({ questions });
     const ev = await t.query(internal.improve.lab.events, { since: 0, session: await anySession(t) });
     expect(ev.events.map((e: { text: string }) => e.text).join()).toMatch(new RegExp(`trial survey ${runId} done`));
-  });
-
-  it("marks a visible form closed when a survey says so, but never a held-out one", async () => {
-    const { t } = await setup();
-    const open = await form(t, "https://jobs.example.com/acme/1");
-    const held = await form(t, "https://jobs.example.com/acme/2", true);
-    for (const formId of [open, held]) {
-      const runId = await t.run((ctx) => ctx.db.insert("runs", { kind: "survey", status: "queued", version: "v1", secret: "s", holdout: formId === held, formId, files: [] }));
-      const r = await claim(t, runId);
-      await t.mutation(api.shared.runs.finish, { ...r, closed: "The job you are looking for is no longer open." });
-    }
-    expect(await t.run(async (ctx) => [(await ctx.db.get(open))!.closed ?? null, (await ctx.db.get(held))!.closed ?? null]))
-      .toEqual(["The job you are looking for is no longer open.", null]);
   });
 });
 
@@ -1265,7 +1212,7 @@ describe("a ChatGPT plan", () => {
     const { t } = await setup(), formId = await form(t, "https://jobs.example.com/acme/1");
     vi.stubEnv("INFERENCE_PLAN", "chatgpt"); vi.stubEnv("SECRETARY_IMAGE", "secretary:test");
     await t.mutation(internal.shared.quota.save, { at: Date.now(), windows: [{ used: 35, minutes: 300, resetsAt: Date.now() + 9_000_000 }] }); // 15% in reserve, all of it kept
-    const run = { status: "queued" as const, version: "v1", secret: "s", holdout: false, formId, files: [] };
+    const run = { status: "queued" as const, version: "v1", secret: "s", formId, files: [] };
     const ids = await t.run((ctx) => Promise.all([ctx.db.insert("runs", { ...run, kind: "survey", why: "asked" }), ctx.db.insert("runs", { ...run, kind: "survey", trial: true }), ctx.db.insert("runs", { ...run, kind: "fill" })]));
     await t.mutation(internal.shared.runs.launch, {});
     expect(await t.run((ctx) => Promise.all(ids.map(async (id) => (await ctx.db.get(id))!.status)))).toEqual(["running", "running", "queued"]);
@@ -1282,7 +1229,7 @@ describe("a ChatGPT plan", () => {
     });
     await t.mutation(internal.shared.codex.use, {});
     await t.mutation(internal.shared.quota.saveLogin, { access: "a", account: "acc", until: Date.now() + 86_400_000 });
-    const id = await t.run((ctx) => ctx.db.insert("runs", { status: "queued", version: "v1", secret: "s", holdout: false, formId, files: [], kind: "fill" }));
+    const id = await t.run((ctx) => ctx.db.insert("runs", { status: "queued", version: "v1", secret: "s", formId, files: [], kind: "fill" }));
     const next = async () => { await t.mutation(internal.shared.runs.launch, {}); const { status } = (await t.run((ctx) => ctx.db.get(id)))!; return status; };
     const heard = () => t.action(internal.shared.quota.look, { version: "v1" });
     expect(await next()).toBe("queued"); // it asks first
@@ -1329,7 +1276,7 @@ describe("a ChatGPT plan", () => {
   it("makes what the applicant asked for wait at the limit, if it needs the model, and go on first after it, with nothing counted as broken", async () => {
     const { t } = await setup(), url = "https://jobs.example.com/acme/1", formId = await form(t, url);
     const app = await t.run(async (ctx) => {
-      const runId = await ctx.db.insert("runs", { kind: "survey", status: "done", version: "v1", secret: "s", holdout: false, formId, files: [] });
+      const runId = await ctx.db.insert("runs", { kind: "survey", status: "done", version: "v1", secret: "s", formId, files: [] });
       return ctx.db.insert("applications", { url, formId, state: { kind: "ready" }, observationId: await ctx.db.insert("observations", { formId, version: "v1", runId, questions: [] }) });
     });
     vi.stubEnv("INFERENCE_PLAN", "chatgpt"); vi.stubEnv("SECRETARY_IMAGE", "secretary:test");

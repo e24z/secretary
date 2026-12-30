@@ -2,7 +2,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { changesResearcher, commit, leaks, refusal, researcherName, researcherToken, setExam } from "../convex/shared/repo";
+import { changesResearcher, commit, leaks, merge, refusal, researcherName, researcherToken, setExam } from "../convex/shared/repo";
 
 let server: Server, calls: { method: string; path: string; auth: string; body: any }[] = [], replies: Record<string, unknown> = {};
 beforeAll(async () => {
@@ -45,6 +45,22 @@ it("refuses a candidate that changes the core, by any route, or lacks the base",
   expect(await refused([file("workspace/../src/x.ts", "+x"), file("workspacex/y.ts", "+x")])).toMatch(/workspacex/);
   expect(await refused([], [], true, 2)).toMatch(/does not contain main/);
 });
+it("refuses a candidate that changes the researcher itself", async () => {
+  expect(await refused([file("workspace/fill.ts", "+x"), file("workspace/research.ts", "+x")])).toMatch(/researcher itself/);
+  expect(await refused([file("workspace/research.ts", "+x")], [], false)).toBeNull(); // it may try one
+});
+it("merges the tested commit, and says why if GitHub won't", async () => {
+  const pr = { merged: false, mergeable: true, merge_commit_sha: "", head: { sha: "abc" } };
+  replies["/pulls/7/merge"] = { sha: "m1", merged: true };
+  expect(await merge(7, "abc")).toBe("m1");
+  expect(calls[0]).toMatchObject({ method: "PUT", body: { sha: "abc" } });
+  replies = { "/pulls/7": { ...pr, mergeable: false } };
+  await expect(merge(7, "abc")).rejects.toThrow(/conflicts with what is on main/);
+  replies = { "/pulls/7": { ...pr, head: { sha: "later" } } };
+  await expect(merge(7, "abc")).rejects.toThrow(/changed after the test began/);
+  replies = { "/pulls/7": { ...pr, merged: true, merge_commit_sha: "m2" } }; // GitHub did it already
+  expect(await merge(7, "abc")).toBe("m2");
+});
 it("refuses applicant data in what is added or in a file's name, in a trial too, but not in what is removed", async () => {
   expect(await refused([file("workspace/x.ts", "@@ @@\n+// ADA  lovelace")], ["Ada Lovelace", "UK"], false)).toMatch(/applicant data/);
   expect(await refused([file("workspace/ada lovelace.ts", "+x")], ["Ada Lovelace"])).toMatch(/applicant data/);
@@ -56,7 +72,7 @@ it("refuses what it cannot read: a binary or huge file, or more files than GitHu
 });
 it("finds a pushed commit, and only by a plain name", async () => {
   replies["/commits/fix%2Fcity"] = { sha: "abc", commit: { tree: { sha: "t1" } } };
-  expect(await commit("fix/city")).toEqual({ sha: "abc", tree: "t1" });
+  expect(await commit("fix/city")).toEqual({ sha: "abc" });
   for (const ref of ["HEAD", "../x", "a b", ""]) await expect(commit(ref)).rejects.toThrow(/not a branch or commit/);
   await expect(commit("unpushed")).rejects.toThrow(/GitHub 404/);
 });
@@ -72,7 +88,7 @@ it("mints the researcher's token as its app, for this repository alone", async (
   calls = [];
   await setExam("abc", "success", "passed").catch(() => {}); // the core is the same app, with a token that can set the status
   expect(calls.map((c) => c.path)).toEqual(["/app/installations/34/access_tokens", "/statuses/abc"]);
-  expect(calls[0].body.permissions).toMatchObject({ contents: "read", statuses: "write" });
+  expect(calls[0].body.permissions).toMatchObject({ contents: "write", statuses: "write" });
   expect(calls[1].auth).toBe("Bearer ghs_x");
   calls = [];
   replies["/app"] = { slug: "adas-researcher" };
@@ -91,6 +107,6 @@ it("knows a candidate that changes the researcher itself, which the owner merges
   expect(await changes([file("workspace/fill.ts", "+x")])).toBe(false);
   expect(await changes([file("workspace/research.ts", "+x")])).toBe(true);
   expect(await changes([file("workspace/x.ts", "+x", { status: "renamed", previous_filename: "workspace/research.ts" })])).toBe(true);
-  expect(await changes([file("workspace/config.json", "+x")], config("a", "b"))).toBe(false); // another model for fills: the exam tests it
+  expect(await changes([file("workspace/config.json", "+x")], config("a", "b"))).toBe(false); // another model for fills: the test tries it
   expect(await changes([file("workspace/config.json", "+x")], config("b", "a"))).toBe(true);
 });

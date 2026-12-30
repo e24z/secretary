@@ -1,8 +1,7 @@
 "use node";
 // Test data. One model call invents a person; one more answers a form's schema as them.
-// Code checks the answers against the schema and asks again with the error. Both sides of an evaluation
-// answer as the same person, from the same packet when their observations agree on the schema. A test fill (testfill.ts) and a
-// researcher's trial use one person each.
+// Code checks the answers against the schema and asks again with the error. Each has a person of
+// its own: a test fill (testfill.ts), a researcher's trial, and each reading in the test of a fix (evaluations.ts).
 import { createHash } from "node:crypto";
 import OpenAI from "openai";
 import { PDFDocument, StandardFonts } from "pdf-lib";
@@ -13,7 +12,6 @@ import { internalAction, type ActionCtx } from "../shared/functions";
 import { inference } from "../shared/codex";
 import { packetErrors, unprepared } from "../shared/packet";
 import { schemaKey, type Packet, type Question } from "../shared/types";
-import { evaluationStage } from "../schema";
 
 const PROMPT = `Answer this job application form as the applicant described below.
 Use a made-up name, an email at example.com, and a phone number from a range reserved for fiction (UK 07700 900000–900999, US 555-0100–0199).
@@ -92,21 +90,13 @@ async function packet(ctx: ActionCtx, questions: Question[], person: string) {
   return { answers: made.packet, files };
 }
 
-/** An evaluation's test data for one form: one invented person answers each schema the two sides read. */
+/** For a test of a fix: new answers, to what one version read of a form. */
 export const forEvaluation = internalAction({
-  args: { evaluationId: v.id("evaluations"), stage: evaluationStage, formId: v.id("forms") },
-  handler: async (ctx, form): Promise<void> => {
-    try {
-      const schemas = await ctx.runQuery(internal.improve.evaluations.needData, { evaluationId: form.evaluationId, formId: form.formId });
-      const person = await makePerson(ctx);
-      const packets = await Promise.all(schemas.map(async ({ schema, questions }) => {
-        try { return [{ schema, ...(await packet(ctx, questions, person)) }]; }
-        catch (e) { if (e instanceof SchemaError) return []; throw e; } // the side whose survey wrote this schema fails on this form
-      }));
-      await ctx.runMutation(internal.improve.evaluations.prepared, { ...form, packets: packets.flat() });
-    } catch (e) {
-      await ctx.runMutation(internal.improve.evaluations.noData, { ...form, reason: `test data: ${e}` });
-    }
+  args: { surveyId: v.id("runs") },
+  handler: async (ctx, { surveyId }): Promise<void> => {
+    const questions: Question[] = await ctx.runQuery(internal.improve.evaluations.needData, { surveyId });
+    const made = await packet(ctx, questions, await makePerson(ctx)).catch((e) => { if (e instanceof SchemaError) return null; throw e; }); // anything else is tried again (dataLate)
+    await ctx.runMutation(internal.improve.evaluations.prepared, { surveyId, ...(made ? { packet: { schema: schemaKey(questions), ...made } } : {}) });
   },
 });
 

@@ -1,7 +1,7 @@
 // Research sessions: short-lived researchers, each on one incident (incidents.ts) that it chooses. Once a minute (`tidy`), if
 // Secretary has its GitHub App (RESEARCHER_APP_KEY) and while fewer are running than the applicant allows (`sessionLimit`), the core starts one for
 // each incident that is free. The researcher reads the board (`board`: what is open, how urgent, who is on what) and claims one
-// (`claim`), which is refused if another session has it, a fix for it is being evaluated, or it is resting. The session runs in
+// (`claim`), which is refused if another session has it, a fix for it is being tested, or it is resting. The session runs in
 // a box of its own (src/session.ts) and reaches the core at researcher.ts. It ends when
 // the researcher stops, when its spending limit (SESSION_USD, counted by pi), the day's (RESEARCH_DAY_USD, shared/costs.ts) or
 // time limit (SESSION_MIN) is reached, or when its box stops reporting; the box sees that it ended, keeps its files
@@ -16,10 +16,12 @@ import { lookFirst, onPlan, pause, paused, sessionsNow, slow } from "../shared/q
 import { researches } from "../shared/repo";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
-import { byNeed, isPrivate } from "./incidents";
+import { byNeed, isPrivate, stuck, TRIES_BEFORE_TELLING } from "./incidents";
+import { beingTested } from "./evaluations";
 import { currentVersion, nameOf, post, randomToken, researcher } from "../shared/lib";
 
 const REST_MS = 20 * 60_000, REST_MAX_MS = 24 * 3_600_000;
+const MERGE_MS = 5 * 60_000; // it takes seconds; after this, something went wrong
 const WORTHWHILE_USD = 1; // with less than this left of the day's limit, a session would end before it got anywhere
 const tokens = v.object({ input: v.number(), cached: v.number(), output: v.number() });
 
@@ -28,23 +30,16 @@ const running = (ctx: QueryCtx) => ctx.db.query("research").withIndex("by_status
 /** Every open incident, by need, and what keeps a session from claiming it, if anything does. */
 async function incidents(ctx: QueryCtx) {
   const on = new Map((await running(ctx)).flatMap((s) => s.incidentId ? [[s.incidentId, s] as const] : []));
-  const evaluated = new Set<string>();
-  for (const status of ["queued", "running"] as const)
-    for (const e of await ctx.db.query("evaluations").withIndex("by_status", (q) => q.eq("status", status)).collect())
-      if (e.incidentId) evaluated.add(e.incidentId);
-  const base = await currentVersion(ctx).catch(() => null);
   const open = await ctx.db.query("incidents").withIndex("by_status", (q) => q.eq("status", "open")).collect();
   const out = [];
   for (const { inc, waiting } of await byNeed(ctx, open)) {
     const form = (await ctx.db.get(inc.formId))!;
     if (form.closed) continue;
     const session = on.get(inc._id);
-    let not = session ? `${nameOf(session._id)} is working on it` : evaluated.has(inc._id) ? "a fix for it is being evaluated"
+    let not = session ? `${nameOf(session._id)} is working on it` : await beingTested(ctx, inc._id) ? "a fix for it is being tested"
       : inc.restUntil !== undefined ? `resting until ${new Date(inc.restUntil).toISOString()}, after ${inc.sessions} session(s)` : null; // until `tidy` ends the rest
-    if (!not && inc.kind === "fill") {
-      const evaluations = await ctx.db.query("evaluations").withIndex("by_incident", (q) => q.eq("incidentId", inc._id)).collect();
-      if (evaluations.some((e) => e.status === "done" && e.current === base && e.verdict?.kept && e._creationTime >= (inc.lastFailureAt ?? inc._creationTime))) not = "a fix for it was kept, and is about to be merged";
-    }
+    const last = not ? null : await ctx.db.query("evaluations").withIndex("by_incident", (q) => q.eq("incidentId", inc._id)).order("desc").first();
+    if (last?.verdict?.kept && last.endedAt! > Date.now() - MERGE_MS) not = "a fix for it passed its test, and is going live";
     out.push({ inc, form, waiting, session, not });
   }
   return out;
@@ -84,7 +79,7 @@ export const board = internalQuery({
   },
 });
 
-/** What is being fixed, for the applicant's agent: each open incident, who is on it, and what was closed in the last week. */
+/** What is being fixed, for the applicant's agent: each open incident, who is on it, problems in the core that they can't fix, and what was closed in the last week. */
 export const repairs = internalQuery({
   args: {},
   handler: async (ctx) => {
@@ -95,13 +90,14 @@ export const repairs = internalQuery({
       const pr = (await ctx.db.query("evaluations").withIndex("by_incident", (q) => q.eq("incidentId", inc._id)).order("desc").first())?.pr;
       return { ...await what(inc), since: when(inc._creationTime), problem: inc.problem, now: not ?? "waiting for an agent",
         ...(session ? { agent: { name: nameOf(session._id), since: when(session._creationTime), lastSaid: thread.find((m) => m.author === researcher(session._id))?.text ?? null } } : {}),
-        agentsSoFar: inc.sessions ?? 0, earlier: before.map((s) => s.outcome), ...(pr ? { pullRequest: pr } : {}), ...(inc.issue ? { issue: inc.issue } : {}) };
+        agentsSoFar: inc.sessions ?? 0, earlier: before.map((s) => s.outcome), ...(inc.stuck ? { stuck: inc.stuck } : {}), ...(pr ? { pullRequest: pr } : {}), ...(inc.issue ? { issue: inc.issue } : {}) };
     }));
     for (const inc of await ctx.db.query("incidents").withIndex("by_status", (q) => q.eq("status", "rereading")).collect())
       open.push({ ...await what(inc), since: when(inc._creationTime), problem: inc.problem, now: "Secretary changed since, and is reading the form again", agentsSoFar: inc.sessions ?? 0, earlier: [] });
     const closed = (await ctx.db.query("incidents").withIndex("by_status", (q) => q.eq("status", "closed")).order("desc").take(50)).filter((i) => (i.closedAt ?? 0) > Date.now() - 7 * 86_400_000);
     const working = await running(ctx), max = await sessionLimit(ctx), left = await researchLeft(ctx), held = await paused(ctx), room = await sessionsNow(ctx, max);
-    return { open, closedThisWeek: await Promise.all(closed.map(async (i) => ({ ...await what(i), at: when(i.closedAt!), because: i.resolution ?? null }))),
+    const reports = (await ctx.db.query("reports").order("desc").take(20)).filter((r) => r._creationTime > Date.now() - 7 * 86_400_000);
+    return { open, needAPerson: reports.map((r) => ({ at: when(r._creationTime), problem: r.text.slice(0, 500) })), closedThisWeek: await Promise.all(closed.map(async (i) => ({ ...await what(i), at: when(i.closedAt!), because: i.resolution ?? null }))),
       agents: { working: working.length, mostAtOnce: max, startByThemselves: !researches() ? "no: research is off, and stays off until the applicant asks for it (AGENTS.md, \"The research agent\")" : max === 0 ? "no: they are set to 0"
         : left < WORTHWHILE_USD ? "not until some of the day's spending limit is free again" : held ? `not now: ${held.why}; Secretary looks again by itself at ${when(held.until)}`
         : room === 0 ? "not now: the ChatGPT plan has too little in reserve beyond what is kept for the applicant; get_spending says why, and how to change it" : "yes, when something breaks",
@@ -257,6 +253,8 @@ async function end(ctx: MutationCtx, s: Doc<"research">, outcome: string, spend?
   if (!rests) await ctx.db.patch("incidents", inc._id, { sessions: Math.max(0, (inc.sessions ?? 1) - 1) });
   else if (inc.status !== "closed") await ctx.db.patch("incidents", inc._id, { restUntil: Date.now() + rest });
   await post(ctx, "core", `${nameOf(s._id)}, on incident ${inc._id}, ${said}`);
+  if (rests && inc.status !== "closed" && (inc.sessions ?? 0) >= TRIES_BEFORE_TELLING && !await beingTested(ctx, inc._id))
+    await stuck(ctx, inc, `Its agents have tried ${inc.sessions} times. The last one said: ${outcome.slice(0, 1000)}`);
 }
 
 const SILENT_MS = 3 * 60_000; // a session reports every 30 seconds

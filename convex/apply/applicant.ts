@@ -121,7 +121,7 @@ async function observe(ctx: MutationCtx, id: Id<"applications">) {
   if (app.state.kind !== "observing") await application.send(ctx, id, { type: "LOOK_AGAIN" });
   if (await incidentOf(ctx, app.formId)) return WAITING;
   const already = await surveyPending(ctx, app.formId, version);
-  if (!already) await queueRun(ctx, { kind: "survey", version, formId: app.formId, holdout: form.holdout, why: "asked" });
+  if (!already) await queueRun(ctx, { kind: "survey", version, formId: app.formId, why: "asked" });
   return already ? "Already reading this form. It takes a few minutes." : undefined;
 }
 
@@ -284,7 +284,7 @@ export const startFill = internalMutation({
     if (wait && (await lapsed(ctx) || (app.runId && (await ctx.db.get(app.runId))?.waits))) throw new ConvexError(`this form cannot be filled yet: ${wait}`);
     const form = (await ctx.db.get(app.formId))!;
     const runId = await queueRun(ctx, { kind: "fill", version: await currentVersion(ctx), formId: app.formId, observationId: app.observationId,
-      applicationId: id, holdout: form.holdout, why: "asked" });
+      applicationId: id, why: "asked" });
     await application.send(ctx, id, { type: "FILL" });
     await ctx.db.patch("applications", id, { runId });
     return view((await ctx.db.get(id))!);

@@ -1,10 +1,7 @@
-// The pool of forms and the held-out set.
+// The pool of forms.
 import { ConvexError } from "convex/values";
 import type { Id } from "../_generated/dataModel";
 import type { MutationCtx } from "./functions";
-import { sha256 } from "./lib";
-
-export const HOLDOUT_SHARE = 0.2;
 
 export function normalizeUrl(raw: string): string {
   let u: URL;
@@ -36,18 +33,9 @@ export function systemOf(url: string): string {
   return (known ?? host.split(".").slice(-2).join(".")).split(".")[0];
 }
 
-/**
- * The form for an address, added to the pool if new. Held out for good, decided when added:
- * by a hash of the address (about one in five), and also when its application system reaches three
- * forms without a held-out one, so every system with three or more forms has one the researcher never sees.
- */
+/** The form for an address, added to the pool if new. */
 export async function formFor(ctx: MutationCtx, raw: string): Promise<Id<"forms">> {
   const url = normalizeUrl(raw);
   const found = await ctx.db.query("forms").withIndex("by_url", (q) => q.eq("url", url)).unique();
-  if (found) return found._id;
-  const system = systemOf(url);
-  const same = await ctx.db.query("forms").withIndex("by_system", (q) => q.eq("system", system)).collect();
-  const byHash = parseInt((await sha256(url)).slice(0, 8), 16) / 0xffffffff < HOLDOUT_SHARE;
-  const holdout = byHash || (same.length >= 2 && !same.some((f) => f.holdout));
-  return ctx.db.insert("forms", { url, system, holdout });
+  return found?._id ?? ctx.db.insert("forms", { url, system: systemOf(url) });
 }

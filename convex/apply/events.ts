@@ -15,6 +15,7 @@ import { randomToken } from "../shared/token";
 const NAME = "application.updated", DAY = 24 * 60 * 60_000, MINUTE = 60_000;
 const INVALID = -32602, CALLBACK = -32015, UNKNOWN = -32023, UNSUPPORTED = -32026;
 
+export const STUCK = "Secretary has not managed to fix itself for this form. The applicant can apply on the employer's own page meanwhile. What is wrong needs a person, or a coding agent in their copy of Secretary.";
 /** Everything Secretary tells anyone unasked. `when`: what sets it off. `message`: what the agent is told, as plain fact; what to do about it is theirs to decide. */
 const happenings = {
   formRead: { when: "Secretary has read a form the applicant is waiting for", message: "Secretary has read the form. Its questions can be answered now." },
@@ -28,6 +29,7 @@ const happenings = {
   waits: { when: "reading or filling a form needs the model, whose account has reached its limit",
     message: "This form needs the model, and the account that pays for it has reached its limit, so it waits. Nothing is broken, and nothing was submitted. Reading it goes on by itself. For filling it, there will be another event when it can be. list_applications says when Secretary looks again." },
   goesOn: { when: "a fill that ended because of that limit can be started again", message: "The model answers again, so Secretary can fill this form when the applicant can review it (start_fill)." },
+  fixStuck: { when: "Secretary has tried several times to fix itself for a form and is getting nowhere, or found that it can't do it alone", message: STUCK },
   fillFixed: { when: "Secretary can now fill a form it could not",
     message: "Secretary can now fill this form. Read it again first (observe_again), in case the fix changed how it is read; the answers are kept." },
 };
