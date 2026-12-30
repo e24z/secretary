@@ -17,7 +17,10 @@ const form = `
 <main><form>
   <input id="firstname"><input id="lastname">
   <div data-role="dropzone"><input type="file" data-ui="resume"></div>
-  <div class="iti"><span class="iti__selected-dial-code">+1</span><input id="input_phone" type="tel"></div>
+  <div data-ui="phone"><div class="iti">
+    <button type="button" class="iti__selected-country"><span class="iti__selected-dial-code">+1</span></button>
+    <input id="input_phone" type="tel">
+  </div></div>
   <fieldset id="availability" role="radiogroup">
     <div data-ui="option" role="radio" aria-checked="false"><input type="radio" name="available">Yes</div>
     <div data-ui="option" role="radio" aria-checked="false"><input type="radio" name="available">No</div>
@@ -119,6 +122,45 @@ test("Workable opens the editor only to inspect it, then saves aligned repeat ro
   // The reader reflects the dial prefix actually selected, not the supplied number.
   await page.locator('.iti__selected-dial-code').evaluate(el => el.textContent = '+1');
   assert.equal((await check(page, questions, packet, before)).statuses.phone, "mismatch");
+}));
+
+test("the split phone widget is surveyed and filled when the locator covers both controls", () => withPage(async page => {
+  await openWorkableApplication(page);
+  const split = { ...phone, locator: '#input_phone, [data-ui=phone] button.iti__selected-country' };
+  assert.equal(await page.locator(split.locator).count(), 2);
+  const [question] = await adaptWorkablePhone(page, [split]);
+  assert.match(question.label, /international format/);
+  assert.equal(question.locator, split.locator);
+  assert.notEqual(question.reader, split.reader);
+  const before = await runReaders(page, [question]);
+  const packet = { phone: "+447700900123" };
+  assert.deepEqual(await fillWorkableWidgets(page, [question], packet), [{ key: "phone" }]);
+  assert.equal(await page.locator('#input_phone').inputValue(), "7700 900123");
+  const result = await check(page, [question], packet, before);
+  assert.equal(result.statuses.phone, "match");
+  assert.equal(result.pass, 1);
+  assert.equal(await page.evaluate("window.submitted"), false);
+}));
+
+test("only locators scoped to the phone can become an international phone question", () => withPage(async page => {
+  await openWorkableApplication(page);
+  const wrapper = { ...phone, locator: '[data-ui=phone]' };
+  const countryOnly = { ...phone, locator: '.iti__selected-country' };
+  const unrelated = { ...phone, locator: '#input_phone, #firstname' };
+  const [adapted, country, broad] = await adaptWorkablePhone(page, [wrapper, countryOnly, unrelated]);
+  assert.match(adapted.label, /international format/);
+  assert.equal(country, countryOnly);
+  assert.equal(broad, unrelated);
+}));
+
+test("a national-only phone answer leaves the number and default country untouched", () => withPage(async page => {
+  const split = { ...phone, locator: '#input_phone, [data-ui=phone] button.iti__selected-country' };
+  const handled = await fillWorkableWidgets(page, [split], { phone: "07700 900123" });
+  assert.equal(handled.length, 1);
+  assert.equal(handled[0].key, "phone");
+  assert.match(handled[0].reason ?? "", /country calling code/);
+  assert.equal(await page.locator('#input_phone').inputValue(), "");
+  assert.equal(await page.locator('.iti__selected-dial-code').textContent(), "+1");
 }));
 
 test("Workable clicks a custom radio wrapper and verifies the reader", () => withPage(async page => {

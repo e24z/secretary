@@ -2,7 +2,7 @@ import type { Locator, Page } from "playwright-core";
 import { runReader, type Question } from "./readers";
 
 const TIMEOUT = 4_000;
-const PHONE = "input#input_phone[type=tel]";
+const PHONE = ".iti input#input_phone[type=tel]";
 const ADD = 'button[type=button][data-ui="add-section"]';
 const SAVE = 'button[type=button][data-ui="save-section"]';
 const CANCEL = 'button[type=button][data-ui="cancel-section"]';
@@ -130,14 +130,22 @@ export async function surveyWorkableProfile(page: Page): Promise<Question[]> {
   return questions;
 }
 
+/** A survey can describe the input, its wrapper, or both the textbox and the country button.
+ * Do not reinterpret a locator that also covers a different question. */
+async function isPhoneQuestion(page: Page, q: Question): Promise<boolean> {
+  if (q.kind !== "text" || q.multiple || q.frame) return false;
+  return page.locator(q.locator).evaluateAll((matches, selector) => {
+    const inputs = document.querySelectorAll(selector);
+    if (inputs.length !== 1) return false;
+    const input = inputs[0];
+    const widget = input.closest('[data-ui="phone"]') ?? input.closest('.iti');
+    return !!widget && matches.some(el => el.contains(input)) && matches.every(el => widget.contains(el));
+  }, PHONE).catch(() => false);
+}
+
 export async function adaptWorkablePhone(page: Page, questions: Question[]): Promise<Question[]> {
-  if (!await page.locator(`.iti ${PHONE}`).count()) return questions;
-  return Promise.all(questions.map(async q => {
-    if (q.kind !== "text" || q.multiple || q.frame) return q;
-    const control = page.locator(q.locator);
-    const direct = await control.count().then(async n => n === 1 && await control.and(page.locator(PHONE)).count() === 1).catch(() => false);
-    return direct ? workablePhoneQuestion(q) : q;
-  }));
+  if (!await page.locator(PHONE).count()) return questions;
+  return Promise.all(questions.map(async q => await isPhoneQuestion(page, q) ? workablePhoneQuestion(q) : q));
 }
 
 const values = (value: unknown) => typeof value === "string" ? [value] :
@@ -255,16 +263,19 @@ export async function fillWorkableWidgets(page: Page, questions: Question[], pac
     const section = page.locator(regionSelector(region));
     handled.push(...await fillRegion(section, region, packet, questions).catch(() => []));
   }
-  const input = page.locator(`.iti ${PHONE}`);
-  if (await input.isVisible()) for (const q of questions) {
+  const input = page.locator(PHONE);
+  if (await input.count() === 1 && await input.isVisible()) for (const q of questions) {
     const phone = packet[q.key];
-    if (q.kind !== "text" || q.frame || typeof phone !== "string" || !INTERNATIONAL.test(phone) ||
-        await page.locator(q.locator).and(input).count().catch(() => 0) !== 1) continue;
+    if (typeof phone !== "string" || !await isPhoneQuestion(page, q)) continue;
+    if (!INTERNATIONAL.test(phone.trim())) {
+      handled.push({ key: q.key, reason: "The phone number needs an explicit country calling code in international format (+ followed by digits)." });
+      continue;
+    }
     try {
-      await input.fill(phone, { timeout: TIMEOUT });
+      await input.fill(phone.trim(), { timeout: TIMEOUT });
       await input.press("Tab", { timeout: TIMEOUT });
       const after = await runReader(page, q);
-      if (after.ok && after.value === phone) handled.push({ key: q.key });
+      if (after.ok && after.value === phone.trim()) handled.push({ key: q.key });
     } catch { /* the filler can inspect the live widget */ }
   }
   handled.push(...await fillRadios(page, questions, packet), ...await fillNativeFields(page, questions, packet, files));
@@ -279,8 +290,9 @@ On Workable:
 - Start and end date controls are masked. Type the six month/year digits with pressSequentially (no slash),
   or use the picker, and confirm the value after blur. Never invent a month from a year-only answer. For Present,
   check the native input[name=current] in the experience editor instead of typing in the end-date field.
-- If a phone answer includes a +country calling code, put the entire answer in #input_phone; the widget splits the
-  prefix and formats the national part. Confirm both pieces. Do not guess the country for a national number.
+- Enter a phone answer in #input_phone only if it includes an explicit +country calling code; the widget splits
+  the prefix and formats the national part. Confirm both pieces. For a national-only answer, leave both controls
+  untouched and report that the country calling code is missing. The default country does not identify the applicant.
 - For choice groups with custom radio options, click the option wrapper rather than using check(); verify aria-checked.
 - Choose native attachments in the question's file input, not Import resume from (which can overwrite other fields).
 `;
