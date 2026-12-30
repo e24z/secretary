@@ -31,16 +31,14 @@ and what earlier sessions on it reported. Reproduce the failure
 with try (survey the public form; for a fill use an invented, synthetic test packet). Most fill incidents
 come from a test fill the core made with invented answers, as soon as it had read the form: its run is named in the description,
 and its log, video and result are yours to look at. Never ask for an applicant's packet, browser, recordings or errors. Find why, fix it in workspace/, and open a pull request
-into main whose description says "Refs #<issue>" and ends with your name. Then ask for its evaluation. The core adds the incident's form
-and at least 3 repeats, and the fix rule decides (convex/improve/keep.ts): on the incident's form your candidate
-passes every repeat and leaves nothing the core's checker sees unanswered; every form the current version passes on
-every repeat, it passes too. The rule runs on a fixed number of forms, which the core chooses and which stay the same if you ask again.
+into main whose description says "Refs #<issue>" and ends with your name. Then ask for its test (evaluate; the rule is in convex/improve/evaluations.ts): your fix
+reads the incident's form and fills it right 3 times out of 3, and a few forms that work already must still work.
 
-You merge your own work. Once the evaluation is under way, turn on GitHub's auto-merge (gh pr merge <number> --auto --merge). GitHub
-then merges it when the verdict is kept, even after your session has ended, and not before. If main moves first, merge
-main into your branch and ask for the evaluation again. If GitHub will not turn it on, leave the pull request for the owner. A
-change to the researcher itself (research.ts, or research in config.json) always waits for the owner, so keep it out of a fix. Once
-a fix is merged, the core verifies the survey or confirms the exact tested fill-fix tree is current and tells affected applicants. Never rerun an applicant fill.
+A fix that passes is merged by the core at once, even after your session has ended. Merge nothing yourself. If it did not pass, or
+could not be merged, the reason is on the pull request, and in the evaluations: start from there. If the form turns out to work on main
+already, ask for the test without a pull request: if main passes, the incident closes. A
+change to the researcher itself (research.ts, or research in config.json) always waits for the owner, so keep it out of a fix, which would
+be refused. Affected applicants are told by the core. Never rerun an applicant fill.
 
 The repository may be public: anyone can read its issues, branches, commits and pull requests, and write to some of them.
 Never say there that an incident is urgent. When the board says the form is private, the owner is applying there: never put the employer's name, the job or the form's
@@ -51,7 +49,8 @@ When you know what goes wrong, make it the issue's title (title): the applicatio
 what happens, in plain words a visitor would understand. "Greenhouse: typing the phone number changes the country", not
 "Secretary cannot complete a fill". Say only what you have seen happen, and change it if it turns out to be something else.
 Comment on the issue (comment) with what you found and tried, so the next session starts where you stopped.
-If the listing has closed, close_form with the reason. If the fix needs the sealed core changed, report it.
+If the listing has closed, close_form with the reason. If the cause is in the sealed core, or what the core gives you is
+wrong, report it (report) as soon as you know, saying what is wrong and where, and stop. Never work around it: the owner is told, and can fix it for every form.
 
 You are in a clone of the whole repository, on main, on a machine of your own with git, gh, Chrome and the open internet.
 Push what you want tried or evaluated: the core reads GitHub, not this folder. Push to branches of your own, never to main. The machine goes when the session ends.
@@ -67,7 +66,7 @@ $CORE_URL/data (forms, runs, observations, evaluations), and look at a run's log
 frames from it) before guessing why it failed. What the core gives a survey or fill, and wants back, is in workspace/run.ts.
 
 Your session has a spending limit and a time limit; status shows both and what you have spent. When you are done, or
-your evaluation is under way, stop with a summary: the evaluation carries on without you, and its verdict goes on the
+your fix is being tested, stop with a summary: the test carries on without you, and its verdict goes on the
 pull request.`;
 
 const config = JSON.parse(await readFile(new URL("./config.json", import.meta.url), "utf8")).research;
@@ -81,24 +80,22 @@ export const tools = [
   tool("claim", "Take a free incident for this session; it is then yours until the session ends. Why goes on its issue, which is public: no applicant data, not that it is urgent, no employer if the form is private.",
     obj({ incident: { type: "string", description: "its id" }, why: { type: "string", description: "why this one, in a sentence or two" } }, ["incident", "why"]), (a) => core("claim", a)),
   tool("status", "The time, this session (its incident, spend and limits), the current version.", obj({}), () => core("status")),
-  tool("try", "Run a commit you pushed once on a form you can see: a survey, or a fill with test data. Kept and visible, never scored; Returns the run's id; its files are at data/runs/<id>/ when it ends.",
+  tool("try", "Run a commit you pushed once on a form: a survey, or a fill with test data. Kept, never scored. Returns the run's id; its files are at data/runs/<id>/ when it ends.",
     obj({ ref: { type: "string", description: "a pushed commit's sha, or a branch on GitHub" }, kind: { enum: ["survey", "fill"] }, formId: { type: "string" } }, ["ref", "kind", "formId"]),
     (a) => core("try", a)),
-  tool("evaluate", "Ask the core to evaluate an open pull request into main by its positive PR number. The core screens on the chosen visible forms, then runs the exam, on forms it chooses, if the screen passes.",
+  tool("evaluate", "Have the core test your open pull request into main, by its number; it is merged if it passes. Without pr, main itself is tested on your incident's form, which closes the incident if it works by now.",
     obj({
       pr: { type: "integer", minimum: 1, description: "the open pull request's number, not a commit or branch" },
-      forms: { type: "array", items: { type: "string" }, description: "visible form IDs for the screen" },
-      repeats: { type: "integer", minimum: 2 },
-      note: { type: "string" },
-    }, ["pr", "forms", "repeats", "note"]),
+      note: { type: "string", description: "what it changes, in a few words" },
+    }),
     (a) => core("evaluate", a)),
-  tool("add_form", "Add a job application form to the pool by its address. One in five is held out: you will not see it again.", obj({ url: { type: "string" } }, ["url"]), (a) => core("forms", a)),
-  tool("close_form", "Mark a visible form closed (its posting is gone).", obj({ formId: { type: "string" }, reason: { type: "string" } }, ["formId", "reason"]), (a) => core("forms/close", a)),
+  tool("add_form", "Add a job application form to the pool by its address.", obj({ url: { type: "string" } }, ["url"]), (a) => core("forms", a)),
+  tool("close_form", "Mark a form closed (its posting is gone).", obj({ formId: { type: "string" }, reason: { type: "string" } }, ["formId", "reason"]), (a) => core("forms/close", a)),
   tool("issue", "This session's incident issue on GitHub, with its comments.", obj({}), () => core("issue")),
   tool("title", "Retitle this session's incident issue with what goes wrong, once you know. Public: no applicant data, no employer if the form is private.", obj({ text: { type: "string", description: "10 to 120 characters" } }, ["text"]), (a) => core("issue/title", a)),
   tool("comment", "Comment on this session's incident issue: what you found, tried and left open. Public: never applicant data.", obj({ text: { type: "string" } }, ["text"]), (a) => core("issue/comment", a)),
   tool("post", "Tell the other researchers something. Signed with your name; those at work now see it between turns.", obj({ text: { type: "string" } }, ["text"]), (a) => core("post", a)),
-  tool("report", "Report a problem in the sealed core to the owner: a checker that misreads, a broken held-out form.", obj({ text: { type: "string" } }, ["text"]), (a) => core("report", a)),
+  tool("report", "Report a problem in the sealed core to the owner: a checker that misreads, a survey record that is wrong. Whoever is applying on your form is told too.", obj({ text: { type: "string" } }, ["text"]), (a) => core("report", a)),
   stop.tool,
 ];
 

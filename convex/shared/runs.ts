@@ -18,8 +18,8 @@ import type { Packet } from "./types";
 
 const byStatus = (ctx: QueryCtx, status: Doc<"runs">["status"]) => ctx.db.query("runs").withIndex("by_status", (q) => q.eq("status", status));
 
-/** Claim queued runs, what applicants asked for first and then the oldest, while fewer than RUN_CONCURRENCY are running, and start each one's box. Trials, evaluations
- * and test fills wait while the day's research limit is spent, or the model's account has none to spare (quota.ts); whatever an applicant may be waiting for does not,
+/** Claim queued runs, what applicants asked for first and then the oldest, while fewer than RUN_CONCURRENCY are running, and start each one's box. Trials, tests of fixes
+ * and test fills wait while the day's research limit is spent, and test fills also while a ChatGPT plan has nothing to spare (quota.ts); whatever an applicant may be waiting for does not,
  * unless it has shown that it needs the model, and the account is at its limit. */
 export const launch = internalMutation({
   args: {},
@@ -29,7 +29,7 @@ export const launch = internalMutation({
     const queued = await byStatus(ctx, "queued").collect(), testing = (r: Doc<"runs">) => !!r.trial || !!r.evaluationId || isTestFill(r);
     const tests = !queued.some(testing) ? "all" : await researchLeft(ctx) <= 0 || await lookFirst(ctx) ? "none" : await testsNow(ctx);
     const wait = await held(ctx);
-    const may = (r: Doc<"runs">) => r.waits && wait ? false : !testing(r) || tests === "all" || (tests === "trials" && !!r.trial);
+    const may = (r: Doc<"runs">) => r.waits && wait ? false : !testing(r) || tests === "all" || (tests === "begun" && !isTestFill(r));
     for (const r of queued.filter(may).sort((a, b) => Number(testing(a)) - Number(testing(b))).slice(0, Math.max(0, room))) {
       await ctx.db.patch("runs", r._id, { status: "running", claimedAt: Date.now(), waits: undefined });
       await ctx.scheduler.runAfter(0, internal.shared.boxes.run, { id: r._id, secret: r.secret, version: r.version, applicant: !!r.applicationId });
@@ -40,8 +40,7 @@ export const launch = internalMutation({
 const STALE_MS = 45 * 60_000; // the runner's own limit is 30 minutes (src/runner.ts)
 
 /**
- * A run claimed long ago with no result: its sandbox died. A trial, a test fill or a survey goes back to the queue; an applicant's
- * fill fails and becomes an incident; an evaluation's run is failed by the core, which voids the evaluation.
+ * A run claimed long ago with no result: its sandbox died. It goes back to the queue, except an applicant's fill, which fails and becomes an incident.
  */
 export const expire = internalMutation({
   args: {},
@@ -52,15 +51,14 @@ export const expire = internalMutation({
       if ((r.claimedAt ?? r._creationTime) > Date.now() - STALE_MS) continue;
       await ofRun(ctx, r, r.claimedAt ?? r._creationTime);
       const app = r.applicationId ? await ctx.db.get(r.applicationId) : null;
-      if (!r.evaluationId && !(r.kind === "fill" && app)) {
+      if (!(r.kind === "fill" && app)) {
         await ctx.db.patch("runs", r._id, { status: "queued", claimedAt: undefined, liveUrl: undefined });
         requeued++;
         continue;
       }
       await ctx.db.patch("runs", r._id, { status: "failed", coreError, endedAt: Date.now() });
       failed++;
-      if (r.evaluationId) await advance(ctx, r._id);
-      else if (app?.runId === r._id && app.state.kind === "filling") {
+      if (app.runId === r._id && app.state.kind === "filling") {
         await application.send(ctx, app._id, { type: "FILL_FAILED" });
         await publish(ctx, "fillFailed", app._id);
         await fillFailed(ctx, { ...r, coreError }, fillProblem({ coreError })!);
@@ -131,7 +129,7 @@ export const addFile = mutation({
 
 /**
  * The run ended. `error`: the researcher's side failed (a failed survey or fill). `coreError`: the sealed core failed.
- * A survey may report the posting closed; a visible form is then marked closed (held-out ones only by an evaluation).
+ * A survey may report the posting closed; the form is then marked closed (in a test of a fix, only if the current version says so: improve/evaluations.ts).
  * The current version's own surveys serve applicants: one that reads the form moves those waiting on to answering and
  * closes the form's incident; one that finds the listing closed tells them; one the core itself broke is tried once
  * more; one that needed the model while its account was at a limit (`limit`) waits for that to be over, and is no failure of anyone's; any other failure opens or keeps the form's incident (convex/improve/incidents.ts). A form just read is tried at
@@ -161,7 +159,7 @@ export const finish = mutation({
     await ctx.db.patch("runs", id, { status: error || coreError ? "failed" : "done", waits: limit && true, error, coreError, result, handover, closed: run.kind === "survey" ? closed : undefined, endedAt: Date.now() });
     await ofRun(ctx, run, run.claimedAt!, spent);
     await launchSoon(ctx); // there is room for another
-    if (closed && run.kind === "survey" && !run.holdout && !error && !coreError) await ctx.db.patch("forms", run.formId, { closed });
+    if (closed && run.kind === "survey" && !run.evaluationId && !error && !coreError) await ctx.db.patch("forms", run.formId, { closed });
     const serves = run.kind === "survey" && !run.evaluationId && !run.trial; // only the current version's own surveys serve applicants
     const waiting = async () => (await ctx.db.query("applications").withIndex("by_form", (q) => q.eq("formId", run.formId)).collect()).filter((a) => a.state.kind === "observing");
     if (run.kind === "survey" && observation && !error && !coreError) {
@@ -179,7 +177,7 @@ export const finish = mutation({
     } else if (serves && closed && !error && !coreError) {
       await listingClosed(ctx, run.formId, closed);
     } else if (serves && coreError && !run.retry) {
-      await queueRun(ctx, { kind: "survey", version: run.version, formId: run.formId, holdout: run.holdout, retry: true, why: run.why });
+      await queueRun(ctx, { kind: "survey", version: run.version, formId: run.formId, retry: true, why: run.why });
     } else if (serves) {
       if (coreError) await report(ctx, "core", `An applicant's survey ${id} failed in the sealed core twice: ${coreError.split("\n")[0].slice(0, 300)}`);
       await surveyFailed(ctx, run, error ?? "Secretary's own machinery failed reading it; reported to the owner.");

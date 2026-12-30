@@ -4,13 +4,13 @@
 // The repository may be public. A form nobody is applying on is named, with its address and what the survey reported. A form the
 // owner is applying on is not: its issue says which application system, and nothing that says which employer. The title given here is only the first one:
 // a researcher who finds the cause says it there instead. The core closes a survey incident after a successful reading, and
-// a fill incident after a kept synthetic fix becomes current. Researchers do not receive private fill records.
+// a fill incident when a fix that passed its test is live. Researchers do not receive private fill records.
 
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import { internalAction, type ActionCtx } from "../shared/functions";
 import { sharedSystem } from "../shared/forms";
-import { BASE, changesResearcher, comment, commit, github, onGitHub, REPO, setExam } from "../shared/repo";
+import { BASE, comment, commit, github, merge, onGitHub, REPO, setExam } from "../shared/repo";
 
 export interface IssueFacts {
   id: string; kind?: "survey" | "fill"; status: "open" | "rereading" | "closed"; url: string; system: string; version: string; problem: string;
@@ -38,26 +38,25 @@ export function issueBody(i: IssueFacts) {
     ...(i.private ? [] : [i.kind === "fill" ? "What the core reported:" : "What the last survey reported:", "",
       "```", i.problem.replace(/```/g, "'''").slice(0, 1500), "```", ""]),
     i.kind === "fill"
-      ? "Pull requests should say `Refs #<this issue>`. The core closes a fill incident when a synthetic fix passes the keep rule and its exact tree is current, or the listing closes."
+      ? "Pull requests should say `Refs #<this issue>`. The core closes a fill incident when a fix that passed its test is live, the current version passes that test by now, or the listing closes."
       : "Pull requests that work on this say `Refs #<this issue>`, not `Fixes`. Only Secretary's core closes this issue: once the form reads in production, or its listing closes.",
     "",
     `<!-- secretary-incident: ${i.id} -->`,
   ].join("\n");
 }
 
-/** On the pull request: what the evaluation says and, once it is decided (`kept`), the status that lets GitHub merge it or not, and
- * the label `kept`. A kept change to the researcher itself waits for the owner: the exam says nothing about it. */
+/** What the test says, on the pull request. Once it is decided (`kept`), also the status without which GitHub merges nothing; and a fix that passed is merged. */
 export const verdict = internalAction({
-  args: { pr: v.number(), sha: v.string(), text: v.string(), kept: v.optional(v.boolean()) },
-  handler: async (_, { pr, sha, text, kept }) => {
-    if (kept !== undefined) try {
-      const owners = kept && await changesResearcher(sha);
-      await setExam(sha, owners ? "pending" : kept ? "success" : "failure", owners ? "Passed. It changes the researcher itself, so the owner merges it"
-        : kept ? "Passed: fixes its form and breaks no other" : "Not kept: the reasons are on the pull request");
-      if (owners) text += "\n\nIt changes the researcher itself, which the exam does not test, so the owner decides whether to merge it.";
-    } catch (e) { text += `\n\nSetting its status failed, so GitHub will not merge it: ${(e as Error).message}`; }
-    if (kept) await github(`/repos/${REPO}/issues/${pr}/labels`, { body: { labels: ["kept"] } }).catch((e) => { text += `\n\nLabelling it failed: ${e.message}`; });
-    await comment(pr, text);
+  args: { evaluationId: v.id("evaluations"), pr: v.number(), sha: v.string(), text: v.string(), kept: v.optional(v.boolean()) },
+  handler: async (ctx, { evaluationId, pr, sha, text, kept }) => {
+    let merged: string | undefined, why = "";
+    try {
+      if (kept !== undefined) await setExam(sha, kept ? "success" : "failure", kept ? "Passed: it fixes its form and breaks none it was tried on" : "Did not pass: the reasons are on the pull request");
+      if (kept) merged = await merge(pr, sha);
+    } catch (e) { why = (e as Error).message.slice(0, 300); }
+    if (merged) await ctx.runMutation(internal.improve.evaluations.wentLive, { evaluationId, sha: merged });
+    else if (kept) await ctx.runMutation(internal.improve.evaluations.notMerged, { evaluationId, reason: why });
+    await comment(pr, merged ? `${text}\n\nMerged, and live now.` : why ? `${text}\n\n${kept ? "It could not be merged" : "Its status could not be set"}: ${why}` : text);
   },
 });
 
@@ -65,18 +64,10 @@ export const sync = internalAction({
   args: {},
   handler: async (ctx) => {
     if (!onGitHub() || !process.env.SECRETARY_IMAGE) return; // off (shared/lib.ts): a copy that is not in use leaves GitHub alone
-    await readBase(ctx);
+    await ctx.runMutation(internal.improve.lab.setBase, { sha: (await commit(BASE)).sha }); // does nothing when it has not moved
     await syncIssues(ctx);
   },
 });
-
-/** The base branch as GitHub has it now, and the fill fixes that are part of it since they were merged. */
-async function readBase(ctx: ActionCtx) {
-  const base = await commit(BASE);
-  await ctx.runMutation(internal.improve.lab.setBase, { sha: base.sha }); // does nothing when it has not moved
-  for (const fix of await ctx.runQuery(internal.improve.incidents.keptFillFixes, {}))
-    if ((await commit(fix.candidate)).tree === base.tree) await ctx.runMutation(internal.improve.incidents.confirmFillFix, { evaluationId: fix.evaluationId, base: base.sha });
-}
 
 /** Create, update, close and reopen issues so each matches its incident. */
 async function syncIssues(ctx: ActionCtx) {

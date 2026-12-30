@@ -1,6 +1,6 @@
 // What a research session may see and do, over HTTP at <site>/research/<path>. Its box holds CORE_URL (that
-// address) and CORE_TOKEN (its session's own; it stops working when the session ends), and nothing here ever shows it a
-// held-out form, observation or run, or anything of an applicant's.
+// address) and CORE_TOKEN (its session's own; it stops working when the session ends), and nothing here ever shows it
+// anything of an applicant's.
 //   GET  incidents                  the board: every open incident, how urgent, whether it is free, and who is on it
 //   POST claim {incident, why}      take a free one for this session, which works on that one alone; why goes on its issue
 //   GET  status                     the time, the session (its incident, spend and limits), what the day's limit leaves, the current version
@@ -13,13 +13,12 @@
 //   GET  github-token               a fresh 1-hour token for its git and gh (the box uses it by itself)
 //   POST issue/comment {text}       comment on it, signed with the session (refused if it holds applicant data)
 //   POST issue/title {text}         say in its title what is wrong, once found (refused on the same grounds)
-//   POST try {ref, kind, formId}    run a commit it pushed once, as a survey or a fill (with test data), on a visible
+//   POST try {ref, kind, formId}    run a commit it pushed once, as a survey or a fill (with test data), on a
 //                                   form; never scored
-//   POST evaluate {pr, forms, repeats, note}   evaluate a pull request's head against the base: a screen on `forms` (1-5
-//                                   visible; the incident's form is always one), then, if not worse, the exam:
-//                                   the core's choice of open forms, some held out; the fix rule decides (improve/keep.ts). Refused if it changes
-//                                   anything outside workspace/, adds applicant data, or does not contain the base. The
-//                                   verdict goes on the pull request; kept = labelled `kept`, and GitHub lets it merge
+//   POST evaluate {pr, note}        test a pull request's head (improve/evaluations.ts). Refused if it changes anything outside
+//                                   workspace/ or the researcher itself, adds applicant data, or does not contain the base. The
+//                                   verdict goes on the pull request, and the core merges one that passed. Without pr, the current version is
+//                                   tested on the incident's form alone, and the incident closes if it passes
 //   POST spend {costUsd, tokens}    what pi says the session has spent so far
 //   POST post {text}                tell the other sessions something; signed with this one
 //   POST forms {url}  forms/close {formId, reason}  report {text}  stop {summary}
@@ -92,16 +91,16 @@ export const handle = httpAction(async (ctx, req) => {
       return json({ version, runId: await ctx.runMutation(internal.improve.lab.trial, { version, kind: args.kind, formId: args.formId, ...fill }) });
     }
     if (path === "evaluate") {
+      const incidentId = session.incident!;
+      if (args.pr === undefined) return json({ evaluationId: await ctx.runMutation(internal.improve.evaluations.requestEvaluation, { note: "the current version, as it may work by now", incidentId }) });
       const pr = Number.isInteger(args.pr) && args.pr > 0 ? await github<any>(`/repos/${REPO}/pulls/${args.pr}`) : null;
       if (pr?.state !== "open" || pr.base.ref !== BASE)
-        return no(`evaluate an open pull request into ${BASE}, by its number: open it with gh pr create, then send {pr, forms, repeats, note}`);
-      if (pr.head.repo?.id !== pr.base.repo.id) return no("refused: its branch is in someone else's copy; only branches of this repository are evaluated");
+        return no(`evaluate an open pull request into ${BASE}, by its number: open it with gh pr create, then send {pr, note}`);
+      if (pr.head.repo?.id !== pr.base.repo.id) return no("refused: its branch is in someone else's copy; only branches of this repository are tested");
       const candidate: string = pr.head.sha, why = await refusal(candidate, await applicantValues(), true);
-      if (why) { await comment(pr.number, `Secretary refused to evaluate ${candidate.slice(0, 10)}: ${why}.`); return no(`refused: ${why}`); }
-      const forms = args.forms ?? [];
-      const evaluationId = await ctx.runMutation(internal.improve.evaluations.requestEvaluation, { candidate, pr: pr.number, note: String(args.note ?? pr.title),
-        forms, repeats: Number(args.repeats ?? 2), incidentId: session.incident! });
-      await comment(pr.number, `Secretary evaluation ${evaluationId} started for ${candidate.slice(0, 10)} against ${BASE}: a screen on ${forms.length} form(s), then, if not worse, the exam. The verdict will be posted here.`);
+      if (why) { await comment(pr.number, `Secretary refused to test ${candidate.slice(0, 10)}: ${why}.`); return no(`refused: ${why}`); }
+      const evaluationId = await ctx.runMutation(internal.improve.evaluations.requestEvaluation, { candidate, pr: pr.number, note: String(args.note ?? pr.title), incidentId });
+      await comment(pr.number, `Secretary is testing ${candidate.slice(0, 10)} (test ${evaluationId}): on the form it is for, and on a few that work already. If it passes, it is merged. The verdict will be posted here.`);
       return json({ candidate, evaluationId, url: pr.html_url });
     }
     if (path === "issue/comment") {

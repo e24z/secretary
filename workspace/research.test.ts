@@ -6,7 +6,7 @@ import { compile } from "@earendil-works/pi-schema";
 import { tools } from "./research";
 
 const evaluate = tools.find((tool) => tool.name === "evaluate")!;
-const request = { pr: 54, forms: ["form-a", "form-b"], repeats: 3, note: "Fix city selection" };
+const request = { pr: 54, note: "Fix city selection" };
 const validate = (args: Parameters<typeof validateToolArguments>[1]["arguments"]) => validateToolArguments(evaluate, {
   type: "toolCall", id: "test-call", name: evaluate.name, arguments: args,
 });
@@ -33,18 +33,14 @@ test("evaluate forwards the registered PR arguments to the core and returns its 
   assert.deepEqual(result.content, [{ type: "text", text: reply }]);
 });
 
-test("evaluate's schema requires a positive integer PR and the other evaluation arguments", () => {
+test("evaluate's schema takes a positive integer PR, or none", () => {
   const strict = compile(evaluate.parameters);
-  const { pr, ...rest } = request;
-  assert.equal(strict.check(request), true);
-  for (const args of [{ ...rest, ref: "HEAD" }, { ...request, pr: "54" }, { ...request, pr: 0 },
-    { ...request, pr: 1.5 }, { ...request, repeats: 1 }]) {
+  for (const args of [request, {}]) assert.equal(strict.check(args), true);
+  for (const args of [{ ...request, pr: "54" }, { ...request, pr: 0 }, { ...request, pr: 1.5 }]) {
     assert.equal(strict.check(args), false);
   }
   assert.deepEqual(validate(request), request);
-  assert.throws(() => validate({ ...rest, ref: "HEAD" }));
   assert.throws(() => validate({ ...request, pr: 0 }));
-  assert.throws(() => validate({ ...request, repeats: 1 }));
   // Pi coerces numeric strings and truncates fractions before validating integer fields.
   assert.deepEqual(validate({ ...request, pr: "54" }), request);
   assert.deepEqual(validate({ ...request, pr: 54.5 }), request);

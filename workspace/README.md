@@ -1,6 +1,6 @@
 # Your workspace
 
-All of this folder is yours: change anything, commit, push, try it, ask for an evaluation.
+All of this folder is yours: change anything, commit, push, try it, ask for its test.
 A version is a commit. The sealed core (`src/`, `convex/`) you can read but not change.
 
     run.ts        the entry the core runs for every survey and fill (the contract, below)
@@ -36,6 +36,4 @@ listed at the top of `convex/improve/researcher.ts`:
     core $CORE_URL/data/runs/<id>/log.jsonl | jq -c 'select(.out.tool) | .out'
     core $CORE_URL/data/runs/<id>/video.mp4 -o .tmp/v.mp4 && ffmpeg -i .tmp/v.mp4 -vf fps=1/2 .tmp/f%03d.png
 
-Held-out forms, their observations and runs are never shown; an evaluation shows their score as one number
-(candidate minus current, share of held-out fills passing). `events` is how you wait: research.ts calls it when a
-turn ends, and wakes you with what happened.
+`events` is how you wait: research.ts calls it when a turn ends, and wakes you with what happened.

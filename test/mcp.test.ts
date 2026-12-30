@@ -206,7 +206,7 @@ describe("events", () => {
     const send = (method: string, params: Record<string, unknown> = {}) => client.request({ method, params }, anything) as Promise<any>;
     const ask = (over: Record<string, unknown> = {}) => send("events/subscribe", { name: "application.updated", arguments: {}, delivery: { mode: "webhook", url, secret: secret(1) }, cursor: null, ...over });
     const applicationId = await w.t.run(async (ctx) => {
-      const formId = await ctx.db.insert("forms", { url: "https://jobs.example.com/acme/1", system: "x", holdout: false });
+      const formId = await ctx.db.insert("forms", { url: "https://jobs.example.com/acme/1", system: "x" });
       return ctx.db.insert("applications", { url: "https://jobs.example.com/acme/1", formId, state: { kind: "answering" } });
     });
     // Its own mutation, as a run's end is, and only the scheduled posts of it are run here.

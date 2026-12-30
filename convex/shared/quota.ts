@@ -229,14 +229,14 @@ export async function sessionsNow(ctx: QueryCtx, max: number) {
   return await onPlan(ctx) ? room(await latest(ctx), Date.now(), max, await rule(ctx)) : max;
 }
 
-/** Which of Secretary's own runs may start: a researcher's trials go on while its session does, but the rest wait until the plan has something to spare. */
-export async function testsNow(ctx: QueryCtx): Promise<"all" | "trials" | "none"> {
+/** Which of Secretary's own runs may start: a researcher's trials and the test of its fix finish what its session began, but new test fills wait until the plan has something to spare. */
+export async function testsNow(ctx: QueryCtx): Promise<"all" | "begun" | "none"> {
   const p = await paused(ctx), now = Date.now();
   if ((p && !p.over) || await lapsed(ctx)) return "none";
   const r = await onPlan(ctx) ? await latest(ctx) : null;
   if (!r || now - r.at >= FRESH_MS) return "all";
   const by = await rule(ctx);
-  return r.windows.every((w) => spare(w, now, by) > 0) ? "all" : "trials";
+  return r.windows.every((w) => spare(w, now, by) > 0) ? "all" : "begun";
 }
 
 /** For the owner's agent (costs.ts): the plan's quota as last heard, and any pause. */

@@ -2,15 +2,15 @@
 // those an application waits on; which do is read from the applications, never kept here. A survey failure blocks applicants awaiting a reading, and successful reading resolves it.
 // A fill failure comes from the test fill of a form just read (testfill.ts) or from the applicant's own, and can be investigated
 // with synthetic data while the applicant answers, reviews or chooses a retry.
-// A kept synthetic fix resolves a fill incident only after issues.ts confirms its exact tree is current.
-// A held-out form leaves the held-out set when an applicant needs a fix, but a survey or fill no one waits on cannot reveal it.
+// A fix that passed its test closes a fill incident once it is merged, and so does the same test of the current version, if that can fill the form by now (evaluations.ts).
+// When the agents get nowhere, whoever is applying on the form is told (`stuck`), once.
 // Researchers get public facts only. GitHub, which anyone may read, is not told where the applicant is applying (`isPrivate`).
 import { v } from "convex/values";
 import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "../shared/functions";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { FillScore } from "../shared/types";
 import { application } from "../apply/application";
-import { NO_ONE_FIXING, publish } from "../apply/events";
+import { NO_ONE_FIXING, publish, STUCK } from "../apply/events";
 import { currentVersion, post, queueRun, report, surveyPending } from "../shared/lib";
 
 /** Whether to keep an incident's form off GitHub: the applicant is applying there. Settled for good when its issue is opened. */
@@ -47,8 +47,6 @@ export async function byNeed(ctx: QueryCtx, incidents: Doc<"incidents">[]) {
 export async function surveyFailed(ctx: MutationCtx, run: Doc<"runs">, problem: string) {
   const form = (await ctx.db.get(run.formId))!;
   const waiting = await observing(ctx, run.formId);
-  // A background survey must not reveal a held-out form just because it failed.
-  if (form.holdout && !waiting.length) return;
   if (!publicAddress(form.url)) {
     await report(ctx, "core", "A failed survey has an address with private or unverified URL parameters.");
     for (const app of waiting) await publish(ctx, "formUnreadable", app._id, NO_ONE_FIXING);
@@ -59,7 +57,6 @@ export async function surveyFailed(ctx: MutationCtx, run: Doc<"runs">, problem: 
   const inc = (await ctx.db.get(id))!;
   await ctx.db.patch("incidents", id, { status: "open", version: run.version, problem, failures: inc.failures + 1 });
   if (!existing) for (const a of waiting) await publish(ctx, "formUnreadable", a._id);
-  if (form.holdout) await release(ctx, form);
   await post(ctx, "core", `Incident ${id}: the current version (${run.version.slice(0, 10)}) could not read form ${run.formId} (${form.url}). ${problem.slice(0, 500)}`);
 }
 
@@ -109,17 +106,25 @@ export async function fillFailed(ctx: MutationCtx, run: Doc<"runs">, problem: st
     await ctx.db.insert("incidents", { formId: run.formId, kind: "fill", status: "open", version: run.version, problem, lastFailureAt: Date.now(), failures: 1 });
     if (!run.applicationId) for (const app of await liveApplications(ctx, run.formId)) await publish(ctx, "testFillFailed", app._id);
   }
-  if (form.holdout) await release(ctx, form);
   await post(ctx, "core", `Fill incident on form ${run.formId}. ${problem}`);
 }
 
-/** The form leaves the held-out set, with its runs that carry no applicant's data (surveys and test fills). */
-async function release(ctx: MutationCtx, form: Doc<"forms">) {
-  await ctx.db.patch("forms", form._id, { holdout: false });
-  for (const status of ["queued", "running", "done", "failed"] as const)
-    for (const r of await ctx.db.query("runs").withIndex("by_status", (q) => q.eq("status", status)).collect())
-      if (r.formId === form._id && r.holdout) await ctx.db.patch("runs", r._id, { holdout: false });
-  await post(ctx, "core", `Form ${form._id} (${form.url}) left the held-out set: an applicant is waiting on it.`);
+/** A fill incident is over, as `because` says. Those who may still fill the form are told; a review that is open is left alone. */
+export async function fillWorks(ctx: MutationCtx, formId: Id<"forms">, because: string) {
+  if (!await incidentOf(ctx, formId, "fill")) return;
+  await resolve(ctx, formId, because, "fill");
+  for (const app of await liveApplications(ctx, formId))
+    if (app.state.kind === "answering" || app.state.kind === "ready") await publish(ctx, "fillFixed", app._id);
+}
+
+export const TRIES_BEFORE_TELLING = 3; // sessions
+
+/** Secretary is not getting anywhere with this by itself. Said once; its agents go on, ever less often. */
+export async function stuck(ctx: MutationCtx, inc: Doc<"incidents">, why: string) {
+  if (inc.stuck) return;
+  await ctx.db.patch("incidents", inc._id, { stuck: why });
+  await post(ctx, "core", `Incident ${inc._id} is stuck. ${why}`);
+  for (const app of await liveApplications(ctx, inc.formId)) await publish(ctx, "fixStuck", app._id, `${STUCK} ${why}`);
 }
 
 /** Resolve either kind independently. Listing closure can resolve both. */
@@ -148,8 +153,7 @@ export async function reread(ctx: MutationCtx, version: string) {
     open.push(...await ctx.db.query("incidents").withIndex("by_status", (q) => q.eq("status", status)).collect());
   for (const inc of open) {
     if (inc.kind === "fill" || inc.version === version) continue;
-    const form = (await ctx.db.get(inc.formId))!;
-    if (!await surveyPending(ctx, inc.formId, version)) await queueRun(ctx, { kind: "survey", version, formId: inc.formId, holdout: form.holdout, why: "research" });
+    if (!await surveyPending(ctx, inc.formId, version)) await queueRun(ctx, { kind: "survey", version, formId: inc.formId, why: "research" });
     await ctx.db.patch("incidents", inc._id, { status: "rereading" });
   }
 }
@@ -189,38 +193,4 @@ export const forIssues = internalQuery({
 export const setIssue = internalMutation({
   args: { id: v.id("incidents"), issue: v.number(), private: v.boolean() },
   handler: async (ctx, { id, ...issue }) => { await ctx.db.patch("incidents", id, issue); },
-});
-
-
-// issues.ts compares the candidate's tree with the current version's, on GitHub. The kept result
-// must postdate the incident; an earlier successful evaluation is no evidence about this failure.
-export const keptFillFixes = internalQuery({
-  args: {},
-  handler: async (ctx) => {
-    const open = (await ctx.db.query("incidents").withIndex("by_status", (q) => q.eq("status", "open")).collect()).filter((i) => i.kind === "fill");
-    const fixes = [];
-    for (const inc of open) {
-      const evaluations = await ctx.db.query("evaluations").withIndex("by_incident", (q) => q.eq("incidentId", inc._id)).collect();
-      for (const e of evaluations)
-        if (e.status === "done" && e.verdict?.kept && e._creationTime >= (inc.lastFailureAt ?? inc._creationTime))
-          fixes.push({ evaluationId: e._id, candidate: e.candidate });
-    }
-    return fixes;
-  },
-});
-
-export const confirmFillFix = internalMutation({
-  args: { evaluationId: v.id("evaluations"), base: v.string() },
-  handler: async (ctx, { evaluationId, base }) => {
-    if (await currentVersion(ctx) !== base) return false;
-    const e = await ctx.db.get(evaluationId);
-    if (!e?.incidentId || e.status !== "done" || !e.verdict?.kept || e.current === base) return false;
-    const inc = await ctx.db.get(e.incidentId);
-    if (!inc || inc.kind !== "fill" || inc.status !== "open" || e._creationTime < (inc.lastFailureAt ?? inc._creationTime)) return false;
-    // Do not reopen a real applicant browser. Only notify those who may still fill it.
-    await resolve(ctx, inc.formId, `synthetic fix passed the keep rule and its exact tree is current (${base.slice(0, 10)})`, "fill");
-    for (const app of await liveApplications(ctx, inc.formId))
-      if (app.state.kind === "answering" || app.state.kind === "ready") await publish(ctx, "fillFixed", app._id);
-    return true;
-  },
 });

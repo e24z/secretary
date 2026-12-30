@@ -32,9 +32,6 @@ export const why = v.union(
   v.literal("research"),
 );
 
-/** An evaluation's two stages: a few forms first, then all of them. */
-export const evaluationStage = v.union(v.literal("screen"), v.literal("full"));
-
 /** Which version a run of an evaluation is trying. */
 export const side = v.union(v.literal("current"), v.literal("candidate"));
 
@@ -103,7 +100,7 @@ export default defineSchema({
   forms: defineTable({
     url: v.string(),
     system: v.string(), // the application system: Greenhouse, Ashby...
-    holdout: v.boolean(), // kept from researchers, to test them on; chosen by a hash of the address (shared/forms.ts)
+    holdout: v.optional(v.boolean()), // no longer used
     closed: v.optional(v.string()),
   })
     .index("by_url", ["url"])
@@ -140,12 +137,12 @@ export default defineSchema({
     version: v.string(),
     secret: v.string(),
     formId: v.id("forms"),
-    holdout: v.boolean(),
+    holdout: v.optional(v.boolean()), // no longer used
     observationId: v.optional(v.id("observations")),
     applicationId: v.optional(v.id("applications")),
 
     why: v.optional(why), // what set it off: where its cost goes
-    retry: v.optional(v.boolean()), // the core's one retry of an applicant's survey after the core itself failed
+    retry: v.optional(v.boolean()), // the core's one retry, after the core itself failed, of an applicant's survey or a run of an evaluation
 
     waits: v.optional(v.boolean()), // it needed the model, whose account was at a limit: queued again until that is over, or, an applicant's fill, ended
 
@@ -153,8 +150,8 @@ export default defineSchema({
     trial: v.optional(v.boolean()), // the researcher ran it once, to look: kept and visible, never scored
     testPacketId: v.optional(v.id("testPackets")),
     evaluationId: v.optional(v.id("evaluations")),
-    stage: v.optional(evaluationStage),
     side: v.optional(side),
+    stage: v.optional(v.string()), // no longer used, nor is the next
     repeat: v.optional(v.number()),
 
     // While it runs, and how it ended:
@@ -166,7 +163,7 @@ export default defineSchema({
     handover: v.optional(v.any()),
     closed: v.optional(v.string()), // a survey found the listing closed
     error: v.optional(v.string()), // the researcher's side failed: a failed survey or fill
-    coreError: v.optional(v.string()), // the sealed core failed: voids an evaluation, goes to the owner
+    coreError: v.optional(v.string()), // the sealed core failed: goes to the owner
   })
     .index("by_status", ["status"])
     .index("by_evaluation", ["evaluationId"])
@@ -188,6 +185,7 @@ export default defineSchema({
     private: v.optional(v.boolean()), // the applicant was applying there when the issue was opened, so it does not say where
     sessions: v.optional(v.number()), // research sessions so far
     restUntil: v.optional(v.number()), // no session starts before this
+    stuck: v.optional(v.string()), // why its agents are getting nowhere, as the applicant was told
     resolution: v.optional(v.string()),
     closedAt: v.optional(v.number()),
   })
@@ -218,28 +216,24 @@ export default defineSchema({
     .index("by_status", ["status"])
     .index("by_incident", ["incidentId"]),
 
-  // A researcher's change tried against the current version, side by side (improve/evaluations.ts).
+  // The test of a researcher's fix (improve/evaluations.ts).
   evaluations: defineTable({
     candidate: v.string(),
-    current: v.string(),
+    current: v.string(), // the current version as it started
     pr: v.optional(v.number()),
     note: v.string(),
-    incidentId: v.optional(v.id("incidents")), // asked for by a session on this incident: the fix rule decides (improve/keep.ts)
+    incidentId: v.optional(v.id("incidents")), // what it fixes
     status: v.union(v.literal("queued"), v.literal("running"), v.literal("done"), v.literal("void")),
-    // "screen" is the researcher's few forms; "full" is the exam: a fixed number of the open forms, some held out.
-    stage: v.optional(evaluationStage),
-    forms: v.array(v.id("forms")), // this stage's
-    repeats: v.number(),
-    // Where each unfinished form of the stage is; the stage is decided when none is left.
-    steps: v.optional(v.record(
-      v.id("forms"),
-      v.union(v.literal("survey"), v.literal("data"), v.literal("fill")),
-    )),
-    scores: v.optional(v.any()),
+    forms: v.array(v.id("forms")), // the incident's first, then some that work already
+    results: v.optional(v.record(v.id("forms"), v.object({ ok: v.boolean(), said: v.string() }))), // of the forms done with
     verdict: v.optional(v.object({ kept: v.boolean(), reasons: v.array(v.string()) })),
     endedAt: v.optional(v.number()),
+    // Only on old ones, which compared two versions on many forms:
+    stage: v.optional(v.string()),
+    repeats: v.optional(v.number()),
+    steps: v.optional(v.any()),
+    scores: v.optional(v.any()),
   })
-    .index("by_status", ["status"])
     .index("by_incident", ["incidentId"])
     .index("by_ended_at", ["endedAt"]),
 

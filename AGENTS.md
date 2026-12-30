@@ -173,12 +173,11 @@ If they made the app during setup, do step 2, then `npx convex env remove RESEAR
 1. **The app.** `npm run setup -- GITHUB` makes it with a button; then do step 2 and remove `RESEARCH`. By hand instead: they open this link, with a name nobody else has used in both places marked `NAME`, and press Create:
    `https://github.com/settings/apps/new?name=NAME&url=https://github.com/NAME&public=false&webhook_active=false&contents=write&pull_requests=write&issues=write&statuses=write`.
    They then generate a private key on its page, which downloads a `.pem` file, and install the app on their copy alone.
-2. **Let it merge only what passed.** The agent merges its own pull requests; this makes GitHub refuse any that is behind `main` or that
-   Secretary's evaluation did not pass (`secretary/exam`). The owner is not held to it. GitHub refuses this on a private repository
+2. **Let it merge only what passed.** Secretary merges a fix that passed its test; this makes GitHub refuse any other
+   (`secretary/exam`). The owner is not held to it. GitHub refuses this on a private repository
    without a paid plan. If it does, tell them that nothing but its instructions would then stop the agent changing `main`, and let them decide.
    This needs the GitHub CLI signed in as them (`gh auth login --web`, whose code they can enter on any device), and from then on so does pushing to `main` yourself:
    ```bash
-   gh api repos/OWNER/secretary --method PATCH -F allow_auto_merge=true
    gh api repos/OWNER/secretary/rulesets --method POST --input - <<'JSON'
    {"name": "Only what passed the exam reaches main", "target": "branch", "enforcement": "active",
     "bypass_actors": [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}],
@@ -186,10 +185,12 @@ If they made the app during setup, do step 2, then `npx convex env remove RESEAR
     "rules": [{"type": "deletion"}, {"type": "non_fast_forward"},
      {"type": "pull_request", "parameters": {"required_approving_review_count": 0, "dismiss_stale_reviews_on_push": false,
        "require_code_owner_review": false, "require_last_push_approval": false, "required_review_thread_resolution": false}},
-     {"type": "required_status_checks", "parameters": {"strict_required_status_checks_policy": true,
+     {"type": "required_status_checks", "parameters": {"strict_required_status_checks_policy": false,
        "required_status_checks": [{"context": "secretary/exam"}]}}]}
    JSON
    ```
+   An older copy has `true` there, and refuses a fix whenever `main` has moved since. Put the same rules, with `false`, on it: `gh api repos/OWNER/secretary/rulesets` gives its
+   number, and `--method PUT` to `rulesets/<number>` replaces it.
 3. **The settings**, if the app was made by hand, the key last. The app's id is on its page; the installation's is the number that ends the address of the page
    they land on after installing it. The key goes in without being shown; then they can delete the file.
    ```bash
