@@ -54,8 +54,8 @@ export default defineSchema({
       // false: use their own CV as it is. Unset until they choose.
       tailor: v.optional(v.boolean()),
       agents: v.optional(v.number()), // how many research sessions may run at once; 0 for none (shared/costs.ts)
-      keep: v.optional(v.number()), // of a ChatGPT plan's 5-hour window, how many points in reserve research leaves them (shared/quota.ts)
-      keepWeek: v.optional(v.number()), // the same for its week; below 0, how far ahead of an even pace research may run
+      keep: v.optional(v.number()), // the percent of a ChatGPT plan at which fixing stops, and the rest is theirs (shared/quota.ts)
+      keepWeek: v.optional(v.number()), // no longer used
     })),
   }),
 
@@ -206,7 +206,7 @@ export default defineSchema({
     version: v.optional(v.string()),
     model: v.optional(v.string()),
     reasoning: v.optional(v.string()),
-    // On a ChatGPT plan that says: what was used as it started, and what it took, in points (shared/quota.ts).
+    // No longer used: what it took of a ChatGPT plan.
     quota: v.optional(v.object({ from: windows, took: v.optional(v.array(v.object({ minutes: v.number(), points: v.number() }))) })),
     // Sessions before 22 December have none of these:
     secret: v.optional(v.string()),

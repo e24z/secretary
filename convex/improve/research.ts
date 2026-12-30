@@ -6,13 +6,13 @@
 // the researcher stops, when its spending limit (SESSION_USD, counted by pi), the day's (RESEARCH_DAY_USD, shared/costs.ts) or
 // time limit (SESSION_MIN) is reached, or when its box stops reporting; the box sees that it ended, keeps its files
 // here, and closes. Before its box starts, the model is asked whether its account is at a limit; if it is, or becomes so during
-// a session, research pauses (shared/quota.ts, which also says how many sessions a ChatGPT plan has room for). After each session
+// a session, research pauses (shared/quota.ts, which also stops sessions when a ChatGPT plan is down to what is left to the applicant). After each session
 // its incident rests, longer each time, so one form nobody can fix does not take everything, except when the model's limit ended it; a new version reading the form, or the listing closing, ends the incident.
 import { dayLimit, ofSession, researchLeft, sessionLimit } from "../shared/costs";
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, type MutationCtx, type QueryCtx } from "../shared/functions";
 import { limitArg, limitWords } from "../shared/limit";
-import { lookFirst, onPlan, pause, paused, sessionsNow, slow } from "../shared/quota";
+import { keptForThem, lookFirst, onPlan, pause, paused, sessionsNow, slow } from "../shared/quota";
 import { researches } from "../shared/repo";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -95,12 +95,12 @@ export const repairs = internalQuery({
     for (const inc of await ctx.db.query("incidents").withIndex("by_status", (q) => q.eq("status", "rereading")).collect())
       open.push({ ...await what(inc), since: when(inc._creationTime), problem: inc.problem, now: "Secretary changed since, and is reading the form again", agentsSoFar: inc.sessions ?? 0, earlier: [] });
     const closed = (await ctx.db.query("incidents").withIndex("by_status", (q) => q.eq("status", "closed")).order("desc").take(50)).filter((i) => (i.closedAt ?? 0) > Date.now() - 7 * 86_400_000);
-    const working = await running(ctx), max = await sessionLimit(ctx), left = await researchLeft(ctx), held = await paused(ctx), room = await sessionsNow(ctx, max);
+    const working = await running(ctx), max = await sessionLimit(ctx), left = await researchLeft(ctx), held = await paused(ctx), kept = await keptForThem(ctx);
     const reports = (await ctx.db.query("reports").order("desc").take(20)).filter((r) => r._creationTime > Date.now() - 7 * 86_400_000);
     return { open, needAPerson: reports.map((r) => ({ at: when(r._creationTime), problem: r.text.slice(0, 500) })), closedThisWeek: await Promise.all(closed.map(async (i) => ({ ...await what(i), at: when(i.closedAt!), because: i.resolution ?? null }))),
       agents: { working: working.length, mostAtOnce: max, startByThemselves: !researches() ? "no: research is off, and stays off until the applicant asks for it (AGENTS.md, \"The research agent\")" : max === 0 ? "no: they are set to 0"
         : left < WORTHWHILE_USD ? "not until some of the day's spending limit is free again" : held ? `not now: ${held.why}; Secretary looks again by itself at ${when(held.until)}`
-        : room === 0 ? "not now: the ChatGPT plan has too little in reserve beyond what is kept for the applicant; get_spending says why, and how to change it" : "yes, when something breaks",
+        : kept ? `not before ${when(kept.until)}: ${kept.why}; save_settings, keep, changes how much that is` : "yes, when something breaks",
         ...(researches() && max > 0 ? { whyItCanBeSlow: await slow(ctx, dayLimit()) } : {}) } };
   },
 });
@@ -245,7 +245,6 @@ export const atLimit = mutation({
 async function end(ctx: MutationCtx, s: Doc<"research">, outcome: string, spend?: { costUsd: number; tokens: Doc<"research">["tokens"] }, rests = true) {
   await ctx.db.patch("research", s._id, { status: "ended", endedAt: Date.now(), outcome, ...spend });
   await ofSession(ctx, { ...s, ...spend });
-  if (s.quota) await ctx.scheduler.runAfter(0, internal.shared.quota.look, { version: s.version ?? await currentVersion(ctx), session: s._id }); // to see what it took
   const said = `ended ($${(spend?.costUsd ?? s.costUsd).toFixed(2)}): ${outcome.slice(0, 500)}`;
   const inc = s.incidentId && await ctx.db.get(s.incidentId);
   if (!inc) { await post(ctx, "core", `${nameOf(s._id)}, which had claimed no incident, ${said}`); return; }
@@ -271,9 +270,10 @@ export const tidy = internalMutation({
     for (const i of await ctx.db.query("incidents").withIndex("by_status", (q) => q.eq("status", "open")).collect())
       if (i.restUntil !== undefined && i.restUntil <= Date.now()) await ctx.db.patch("incidents", i._id, { restUntil: undefined });
     if (!process.env.SECRETARY_IMAGE || !researches()) return;
-    const most = await sessionLimit(ctx), work = most > 0 && ((await running(ctx)).length > 0 || (await researchLeft(ctx) >= WORTHWHILE_USD && (await incidents(ctx)).some((i) => !i.not)));
+    const most = await sessionLimit(ctx), work = (await running(ctx)).length > 0 || (most > 0 && await researchLeft(ctx) >= WORTHWHILE_USD && (await incidents(ctx)).some((i) => !i.not));
     if (work && await lookFirst(ctx)) return;
-    const max = await sessionsNow(ctx, most);
+    const max = await sessionsNow(ctx, most), kept = await keptForThem(ctx);
+    if (kept) for (const s of await running(ctx)) await end(ctx, s, `stopped: ${kept.why}`, undefined, false);
     while (await start(ctx, max));
   },
 });
