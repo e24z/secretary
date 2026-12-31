@@ -103,7 +103,7 @@ export const reach = query({
     const run = await runAuth(ctx, id, secret);
     const obs = run.observationId ? await ctx.db.get(run.observationId) : null;
     const survey = obs && (await ctx.db.get(obs.runId));
-    const net = survey?.files.find((f) => f.name === "network.json");
+    const net = survey?.files.findLast((f) => f.name === "network.json");
     return { url: (await ctx.db.get(run.formId))!.url, requests: net ? await ctx.storage.getUrl(net.storageId) : null };
   },
 });

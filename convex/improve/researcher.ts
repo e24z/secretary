@@ -58,7 +58,7 @@ export const handle = httpAction(async (ctx, req) => {
         const files = kind === "runs" ? await ctx.runQuery(internal.improve.lab.runFiles, { runId: id as Id<"runs"> })
           : await ctx.runQuery(internal.improve.research.files, { id: id as Id<"research"> });
         if (!name) return json(files.map((f) => f.name));
-        const file = files.find((f) => f.name === name);
+        const file = files.findLast((f) => f.name === name); // a run done over has the files of each try, the last one last
         return file?.url ? Response.redirect(file.url, 302) : no("no such file", 404);
       }
       if (path.startsWith("data")) {
