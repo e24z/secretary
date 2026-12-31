@@ -1,6 +1,9 @@
 // Run with: node --import tsx --test workspace/greenhouse.test.ts
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { chromium, type Page } from "playwright-core";
 import { check, runReaders } from "../src/checker";
@@ -206,6 +209,107 @@ test('Greenhouse leaves an unfamiliar form to the agent before touching its cont
   assert.equal(await surveyGreenhouseForm(page), null);
   assert.equal(await fillGreenhouseForm(page, [city], { location_city: 'Montréal, Québec, Canada' }, {}), null);
   assert.equal(await page.locator('#candidate-location').inputValue(), '');
+}));
+
+const noCityBoard = `
+<form id="application-form" class="application--form">
+  <div class="application--questions">
+    ${['first', 'second'].map(id => `<label for="${id}">${id}</label>
+    <div class="select-shell"><div class="select__control">
+      <input id="${id}" class="select__input" role="combobox" aria-expanded="false">
+    </div><input required tabindex="-1" aria-hidden="true"></div>`).join('')}
+    <label for="later">Later answer</label><textarea id="later"></textarea>
+    <div class="file-upload" aria-labelledby="upload-label-resume">
+      <span id="upload-label-resume">Résumé</span><input id="resume" type="file">
+    </div>
+  </div>
+  <div class="eeoc__container">
+    <label for="optional">Optional</label><div class="select-shell"><div class="select__control">
+      <input id="optional" class="select__input" role="combobox" aria-expanded="false">
+      <span class="select__single-value">No answer</span>
+    </div></div>
+  </div>
+  <button type="submit">Submit</button>
+</form>
+<script>
+window.submitted = false;
+document.querySelector('form').onsubmit = event => { window.submitted = true; event.preventDefault(); };
+for (const box of document.querySelectorAll('.application--questions [role=combobox]')) {
+  const shell = box.closest('.select-shell');
+  box.onclick = () => {
+    const list = document.createElement('div');
+    list.id = 'react-select-' + box.id + '-listbox';
+    list.setAttribute('role', 'listbox');
+    const row = document.createElement('div');
+    row.setAttribute('role', 'option');
+    row.textContent = 'No';
+    row.onclick = () => {
+      const value = document.createElement('div');
+      value.className = 'select__single-value';
+      value.textContent = row.textContent;
+      box.before(value);
+      list.remove();
+      box.setAttribute('aria-expanded', 'false');
+    };
+    list.append(row);
+    shell.append(list);
+    box.setAttribute('aria-expanded', 'true');
+  };
+}
+const upload = document.querySelector('#resume');
+upload.onchange = () => {
+  const name = upload.files[0].name;
+  const widget = upload.closest('.file-upload');
+  upload.remove();
+  const attached = document.createElement('div');
+  attached.className = 'file-upload__filename';
+  attached.appendChild(document.createElement('p')).textContent = name;
+  widget.append(attached);
+};
+</script>`;
+
+async function surveyOfNoCityBoard(page: Page) {
+  await page.route('https://example.test/', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: noCityBoard }));
+  await page.goto('https://example.test/');
+  assert.equal(await surveyGreenhouseForm(page), null); // still use the agent to discover conditional questions
+  const select = (id: string, locator = `#${id}`): Question => ({ key: id, label: id, kind: 'select', required: false,
+    options: ['No'], locator, reader: `const box = page.locator('#${id}');
+return await box.isVisible() ? await box.evaluate(e => e.closest('.select__control').querySelector('.select__single-value')?.textContent ?? '') : null;` });
+  const questions = await adaptGreenhouseQuestions(page, [select('first', '.select-shell:has(#first)'),
+    select('second', '.select-shell:has(#second)'), select('optional'),
+    { ...select('conditional'), revealedBy: { key: 'optional', values: ['No'] } },
+    { key: 'later', label: 'Later answer', kind: 'text', required: false, locator: '#later',
+      reader: `return page.locator('#later').inputValue();` }, resume]);
+  return questions;
+}
+
+test('Greenhouse fills surveyed dropdowns on a direct board without a city lookup', () => withPage(async page => {
+  const questions = await surveyOfNoCityBoard(page);
+  const before = await runReaders(page, questions);
+  const dir = await mkdtemp(join(tmpdir(), 'secretary-greenhouse-'));
+  try {
+    const file = 'fixture.txt';
+    const path = join(dir, file);
+    const body = 'Synthetic résumé fixture';
+    await writeFile(path, body);
+    const packet = { first: 'No', second: 'No', later: 'Later text',
+      resume: { file, sha256: createHash('sha256').update(body).digest('hex') } };
+    assert.deepEqual(await fillGreenhouseForm(page, questions, packet, { resume: path }), { unfilled: [] });
+    const result = await check(page, questions, packet, before);
+    assert.equal(result.pass, 1);
+    assert.equal(result.unobservedControls, 0);
+    assert.equal(result.statuses.optional, 'unchanged');
+    assert.equal(result.statuses.conditional, 'not_shown');
+    assert.equal(await page.evaluate('window.submitted'), false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}));
+
+test('Greenhouse leaves a fill that needs to reveal a conditional question to the agent', () => withPage(async page => {
+  const questions = await surveyOfNoCityBoard(page);
+  assert.equal(await fillGreenhouseForm(page, questions, { first: 'No', optional: 'No', conditional: 'No' }, {}), null);
+  assert.equal(await page.locator('.application--questions .select__single-value').count(), 0);
 }));
 
 const embeddedControls = `
