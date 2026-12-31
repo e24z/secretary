@@ -18,17 +18,19 @@ type Field = { id: string; label: string; kind: Question["kind"]; required: bool
 const byId = (id: string) => /^[a-z][a-z0-9_-]*$/.test(id) ? `#${id}` : `[id=${JSON.stringify(id)}]`;
 const selector = (field: Field) => field.kind === "file" ? group(field.id) : byId(field.id);
 // The checker also counts the combobox's native required-validation input, which is a sibling.
+const selectShell = (field: Field) => `.select-shell:has(${byId(field.id)})`;
 const coveredSelector = (field: Field, embedded: boolean) => embedded && (field.kind === 'select' || field.id === CITY)
-  ? `.select-shell:has(${byId(field.id)})` : selector(field);
+  ? selectShell(field) : selector(field);
 
-/** Only take over the modern, flat layout with a city lookup and supported widgets. An unfamiliar control,
- * hidden question or alternate layout goes to the agent rather than silently dropping a question. */
-async function discover(page: GreenhouseScope): Promise<Field[] | null> {
+/** A survey must recognize the layout outright. A fill can also use the agent's survey to cross-check
+ * the visible controls on a direct board without a city lookup or with a separate self-identification section. */
+async function discover(page: GreenhouseScope, filling = false): Promise<Field[] | null> {
   const form = page.locator(FORM);
   const embedded = !!greenhouseFrameKey(page);
   if (embedded && !await form.waitFor({ state: 'visible', timeout: SHORT }).then(() => true, () => false)) return null;
-  if (await form.count() !== 1 || (!embedded && await form.locator(`#${CITY}[role=combobox]`).count() !== 1)) return null;
-  return form.evaluate((form, embedded) => {
+  const directFill = filling && !embedded;
+  if (await form.count() !== 1 || (!embedded && !directFill && await form.locator(`#${CITY}[role=combobox]`).count() !== 1)) return null;
+  return form.evaluate((form, { embedded, directFill }) => {
     const fields: Field[] = [];
     const seen = new Set<string>();
     const grouped = new Set<Element>();
@@ -56,7 +58,7 @@ async function discover(page: GreenhouseScope): Promise<Field[] | null> {
       if (el.matches('.select-shell input[aria-hidden=true][tabindex="-1"][required]') ||
           el.closest('.phone-input .iti__dropdown-content.iti__hide')) continue;
       const idPattern = embedded ? /^[a-z][a-z0-9_-]*(?:\[\])?$/ : /^[a-z][a-z0-9_-]*$/;
-      if (!el.closest('.application--questions') || !idPattern.test(el.id) ||
+      if (!(el.closest('.application--questions') || (directFill && el.closest('.eeoc__container'))) || !idPattern.test(el.id) ||
           seen.has(el.id) || el.disabled || el.readOnly || !el.getClientRects().length) return null;
       let label: string | null | undefined;
       let required = el.required || el.getAttribute('aria-required') === 'true';
@@ -89,7 +91,7 @@ async function discover(page: GreenhouseScope): Promise<Field[] | null> {
     if (form.querySelectorAll('.file-upload').length !== fields.filter(f => f.kind === 'file').length) return null;
     if (seen.has('country') && (!seen.has('phone') || !form.querySelector('.phone-input .phone-input__country #country'))) return null;
     return fields;
-  }, embedded);
+  }, { embedded, directFill });
 }
 
 const input = (page: GreenhouseScope, id: string) => page.locator(byId(id));
@@ -284,13 +286,22 @@ export async function fillGreenhousePhonePair(page: Page, { phone, country }: { 
 
 export async function fillGreenhouseForm(page: Page, questions: Question[], packet: Record<string, unknown>,
     files: Record<string, string>, scope: GreenhouseScope = page) {
-  const fields = await discover(scope);
-  if (!fields || questions.length !== fields.length) return null;
+  const fields = await discover(scope, true);
+  if (!fields?.length) return null;
   const frame = greenhouseFrameKey(scope);
-  const plan = fields.map(field => ({ field, q: questions.find(q => (q.locator === coveredSelector(field, !!frame) ||
-    q.locator === selector(field)) && q.kind === field.kind && !!q.multiple === !!field.multiple &&
-    (q.frame || undefined) === frame && !q.revealedBy?.key) }));
-  if (plan.some(({ q }) => !q) || new Set(plan.map(({ q }) => q)).size !== questions.length) return null;
+  const plan = fields.map(field => ({ field, q: questions.find(q => (q.locator === selector(field) ||
+    ((field.kind === 'select' || field.id === CITY) && q.locator === selectShell(field))) &&
+    q.kind === field.kind && !!q.multiple === !!field.multiple && (q.frame || undefined) === frame && !q.revealedBy?.key) }));
+  const planned = new Set(plan.map(({ q }) => q));
+  if (planned.has(undefined) || planned.size !== plan.length) return null;
+  const plannedKeys = new Set(plan.map(({ q }) => q?.key));
+  if (plannedKeys.size !== plan.length || Object.keys(packet).some(key => !plannedKeys.has(key))) return null;
+  // A survey can describe a conditional control absent from the page. Leave it alone if it has
+  // no supplied answer; if an answer needs that control revealed, use the agent instead.
+  for (const q of questions) {
+    if (planned.has(q)) continue;
+    if (frame || !q.revealedBy?.key || q.frame || await scope.locator(q.locator).count().catch(() => 1)) return null;
+  }
   if (Object.keys(files).length) await observeGreenhouseAttachments(scope);
   const problems = new Map<string, string>();
   for (const { field, q } of plan) {
