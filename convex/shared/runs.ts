@@ -19,7 +19,7 @@ import type { Packet } from "./types";
 const byStatus = (ctx: QueryCtx, status: Doc<"runs">["status"]) => ctx.db.query("runs").withIndex("by_status", (q) => q.eq("status", status));
 
 /** Claim queued runs, what applicants asked for first and then the oldest, while fewer than RUN_CONCURRENCY are running, and start each one's box. Trials, tests of fixes
- * and test fills wait while the day's research limit is spent, and test fills also while a ChatGPT plan has nothing to spare (quota.ts); whatever an applicant may be waiting for does not,
+ * and test fills wait while the day's research limit is spent, and test fills also while a ChatGPT plan is down to what is left to the applicant (quota.ts); whatever an applicant may be waiting for does not,
  * unless it has shown that it needs the model, and the account is at its limit. */
 export const launch = internalMutation({
   args: {},
@@ -103,7 +103,7 @@ export const reach = query({
     const run = await runAuth(ctx, id, secret);
     const obs = run.observationId ? await ctx.db.get(run.observationId) : null;
     const survey = obs && (await ctx.db.get(obs.runId));
-    const net = survey?.files.find((f) => f.name === "network.json");
+    const net = survey?.files.findLast((f) => f.name === "network.json");
     return { url: (await ctx.db.get(run.formId))!.url, requests: net ? await ctx.storage.getUrl(net.storageId) : null };
   },
 });

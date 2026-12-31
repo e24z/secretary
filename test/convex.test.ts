@@ -144,7 +144,7 @@ describe("applicant flow", () => {
     expect(ready).toMatchObject({ stage: "ready", missing: [] });
     expect(ready.notes?.[0]).toMatch(/the applicant's own CV.*make this role's CV/u);
     // An applicant who chose their own CV as it is hears no such note.
-    expect(await t.query(internal.apply.applicant.settings, {})).toEqual({ tailor: null, agents: null, keep: null, keepWeek: null, github: false });
+    expect(await t.query(internal.apply.applicant.settings, {})).toEqual({ tailor: null, agents: null, keep: null, github: false });
     await t.mutation(internal.apply.applicant.saveSettings, { tailor: false });
     expect((await t.mutation(internal.apply.applicant.savePacket, { id: app.id, answers: {}, documents: { cv: documentId } })).notes).toBeUndefined();
     expect((await t.mutation(internal.apply.applicant.startFill, { id: app.id })).stage).toBe("filling");
@@ -1208,10 +1208,10 @@ describe("a ChatGPT plan", () => {
     expect(said).toMatchObject({ chatgptPlan: expect.stringMatching(/no reading/), research: { agentsAllowedNow: 1 } });
   });
 
-  it("holds test fills and evaluations while it has nothing to spare, not a researcher's trial or the applicant's own", async () => {
+  it("holds test fills while it is down to the applicant's part, not a researcher's trial or the applicant's own", async () => {
     const { t } = await setup(), formId = await form(t, "https://jobs.example.com/acme/1");
     vi.stubEnv("INFERENCE_PLAN", "chatgpt"); vi.stubEnv("SECRETARY_IMAGE", "secretary:test");
-    await t.mutation(internal.shared.quota.save, { at: Date.now(), windows: [{ used: 35, minutes: 300, resetsAt: Date.now() + 9_000_000 }] }); // 15% in reserve, all of it kept
+    await t.mutation(internal.shared.quota.save, { at: Date.now(), windows: [{ used: 80, minutes: 300, resetsAt: Date.now() + 9_000_000 }] });
     const run = { status: "queued" as const, version: "v1", secret: "s", formId, files: [] };
     const ids = await t.run((ctx) => Promise.all([ctx.db.insert("runs", { ...run, kind: "survey", why: "asked" }), ctx.db.insert("runs", { ...run, kind: "survey", trial: true }), ctx.db.insert("runs", { ...run, kind: "fill" })]));
     await t.mutation(internal.shared.runs.launch, {});
@@ -1235,42 +1235,42 @@ describe("a ChatGPT plan", () => {
     expect(await next()).toBe("queued"); // it asks first
     expect(await t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((f) => f.name.includes("quota")).length)).toBe(1);
     await heard();
-    expect(await next()).toBe("queued"); // 90% used halfway through
-    expect((await t.query(internal.shared.costs.spending, {})).chatgptPlan).toMatchObject({ recent: true, windows: [{ hours: 5, usedPercent: 90, inReservePercent: -40 }] });
+    expect(await next()).toBe("queued"); // 10% left
+    expect((await t.query(internal.shared.costs.spending, {})).chatgptPlan).toMatchObject({ recent: true, windows: [{ hours: 5, usedPercent: 90 }] });
     used = 10; const before = asked;
     await heard();
     expect(asked).toBe(before + 1);
     expect(await next()).toBe("running");
   });
 
-  it("goes by the applicant's own share, a window that has not begun, and what sessions took", async () => {
-    const { t } = await setup(), H = 3_600_000, t0 = Date.now();
-    vi.stubEnv("INFERENCE_PLAN", "chatgpt");
-    const save = (used: number, session?: Id<"research">, resetsAt = t0 + 5 * H) => t.mutation(internal.shared.quota.save, { at: Date.now(), windows: [{ used, minutes: 300, resetsAt }], session });
-    const said = () => t.query(internal.shared.costs.spending, {});
-    // Nothing used, so each answer says that all five hours are still to come.
-    await save(0);
-    vi.setSystemTime(t0 + 2 * H);
-    await save(0, undefined, Date.now() + 5 * H);
-    expect(await said()).toMatchObject({ research: { agentsAllowedNow: 2 }, chatgptPlan: { windows: [{ inReservePercent: 40, sparePercent: 20 }] }, pace: { keepPercent: 20 } });
+  it("stops fixing at the plan's last 20%, whoever used the rest, also what is at work, and goes on when the window resets", async () => {
+    const { t } = await setup(), t0 = Date.now(), H = 3_600_000, formId = await form(t, "https://jobs.example.com/acme/1");
+    vi.stubEnv("INFERENCE_PLAN", "chatgpt"); vi.stubEnv("SECRETARY_IMAGE", "secretary:test"); vi.stubEnv("RESEARCHER_APP_KEY", "k");
+    const save = (used: number, week = 10) => t.mutation(internal.shared.quota.save, { at: Date.now(), windows: [{ used, minutes: 300, resetsAt: t0 + 5 * H }, { used: week, minutes: 10080, resetsAt: t0 + 100 * H }] });
+    const said = () => t.query(internal.shared.costs.spending, {}), allowed = async () => (await said()).research.agentsAllowedNow;
+    await save(79);
+    expect(await allowed()).toBe(3); // however early in the window
+    await save(10, 80);
+    expect(await allowed()).toBe(0);
+    await save(70);
     await t.mutation(internal.apply.applicant.saveSettings, { keep: 30 });
-    expect(await said()).toMatchObject({ research: { agentsAllowedNow: 1 }, pace: { keepPercent: 30, why: expect.stringMatching(/leaves the applicant 30% in reserve\. 10% is spare.*a guess/) } });
-    expect(await t.mutation(internal.apply.applicant.saveSettings, { keepWeek: -10 })).toMatch(/may run out before the week resets/);
-    expect(await t.mutation(internal.apply.applicant.saveSettings, { keepWeek: 0 })).toBeNull();
-    // Two side by side took 8 points, so 4 each; then one alone took 2, and one that ended at once says nothing.
-    const start = (used: number) => t.run((ctx) => ctx.db.insert("research", { status: "running", heartbeat: 0, costUsd: 0, tokens: { input: 0, cached: 0, output: 0 } })).then(async (id) => { await save(used, id); return id; });
-    const end = async (id: Id<"research">, used: number) => { await t.run((ctx) => ctx.db.patch(id, { status: "ended", endedAt: Date.now() })); await save(used, id); return (await t.run((ctx) => ctx.db.get(id)))!.quota!.took?.[0].points; };
-    const wait = (min: number) => vi.setSystemTime(Date.now() + min * 60_000);
-    const a = await start(0), b = await start(0);
-    wait(20);
-    await t.run((ctx) => ctx.db.patch(b, { status: "ended", endedAt: Date.now() }));
-    expect([await end(a, 8), await end(b, 8)]).toEqual([4, 4]);
-    expect((await said()).pace!.why).toMatch(/about 10%, a guess/);
-    const c = await start(8); wait(20);
-    expect(await end(c, 10)).toBeCloseTo(2, 1);
-    const d = await start(10); wait(1);
-    expect(await end(d, 30)).toBeUndefined();
-    expect((await said()).pace!.why).toMatch(/about 4%, going by the last ones/);
+    expect(await said()).toMatchObject({ research: { agentsAllowedNow: 0 }, fixing: { stopsAtPercentLeft: 30, now: expect.stringMatching(/^stopped until .* last 30% of its 5-hour window/) } });
+    await t.mutation(internal.apply.applicant.saveSettings, { keep: 20 });
+    // One at work is stopped, and its incident is free again at once, with the try not counted.
+    const incidentId = await t.run((ctx) => ctx.db.insert("incidents", { formId, kind: "survey", version: "v1", failures: 1, problem: "p", status: "open", sessions: 1 }));
+    const id = await t.run((ctx) => ctx.db.insert("research", { status: "running", incidentId, heartbeat: Date.now(), until: t0 + H, costUsd: 0, tokens: { input: 0, cached: 0, output: 0 } }));
+    await t.mutation(internal.improve.research.tidy, {});
+    expect((await t.run((ctx) => ctx.db.get(id)))!.status).toBe("running");
+    await save(80);
+    await t.mutation(internal.improve.research.tidy, {});
+    expect(await t.run((ctx) => ctx.db.get(id))).toMatchObject({ status: "ended", outcome: expect.stringMatching(/last 20% of its 5-hour window/) });
+    const inc = (await t.run((ctx) => ctx.db.get(incidentId)))!;
+    expect([inc.sessions, inc.restUntil]).toEqual([0, undefined]);
+    // An old reading holds until the window it speaks of is over; then one goes first.
+    vi.setSystemTime(t0 + 4 * H);
+    expect(await allowed()).toBe(0);
+    vi.setSystemTime(t0 + 5 * H);
+    expect(await allowed()).toBe(1);
   });
 
   it("makes what the applicant asked for wait at the limit, if it needs the model, and go on first after it, with nothing counted as broken", async () => {

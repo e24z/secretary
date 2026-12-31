@@ -144,8 +144,7 @@ The research agent is off until you turn it on. It opens pull requests through a
 answers or files; it works on public forms with invented applicants.
 
 **Why fixes can be slow.** This is about Secretary fixing itself when it can't handle a form, not about your applications, which always go first. Secretary shares your ChatGPT plan with you,
-so for fixing itself it only uses what you're not using. If you've used ChatGPT a lot this week, it slows down or waits. Want it faster? Tell your agent. It can let Secretary use more of
-your plan, and will warn you if that means you might run out before your week resets. If you pay by use instead, there is a daily spending limit, which you can raise.
+so it stops fixing itself when 20% of the plan is left, whoever used the rest, and goes on when it resets. Want another number? Tell your agent. If you pay by use instead, there is a daily spending limit, which you can raise.
 
 ### Connect your agent
 
