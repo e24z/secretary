@@ -6,7 +6,6 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { lapsed } from "../shared/codex";
 import { held } from "../shared/quota";
 import { currentVersion, queueRun, randomToken, surveyPending } from "../shared/lib";
-import { readsGithub } from "./projects";
 import { fillProblem, incidentOf } from "../improve/incidents";
 import { testFillOf, tryFilling } from "../improve/testfill";
 import { formFor, normalizeUrl } from "../shared/forms";
@@ -149,7 +148,7 @@ export const profile = internalQuery({
 /** How the applicant wants Secretary to work (convex/schema.ts, applicant.settings). */
 export const settings = internalQuery({
   args: {},
-  handler: async (ctx) => ({ tailor: (await applicant(ctx))?.settings?.tailor ?? null, agents: (await applicant(ctx))?.settings?.agents ?? null, keep: (await applicant(ctx))?.settings?.keep ?? null, github: readsGithub() }),
+  handler: async (ctx) => ({ tailor: (await applicant(ctx))?.settings?.tailor ?? null, agents: (await applicant(ctx))?.settings?.agents ?? null, keep: (await applicant(ctx))?.settings?.keep ?? null }),
 });
 
 export const saveSettings = internalMutation({

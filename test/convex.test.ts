@@ -144,7 +144,7 @@ describe("applicant flow", () => {
     expect(ready).toMatchObject({ stage: "ready", missing: [] });
     expect(ready.notes?.[0]).toMatch(/the applicant's own CV.*make this role's CV/u);
     // An applicant who chose their own CV as it is hears no such note.
-    expect(await t.query(internal.apply.applicant.settings, {})).toEqual({ tailor: null, agents: null, keep: null, github: false });
+    expect(await t.query(internal.apply.applicant.settings, {})).toEqual({ tailor: null, agents: null, keep: null });
     await t.mutation(internal.apply.applicant.saveSettings, { tailor: false });
     expect((await t.mutation(internal.apply.applicant.savePacket, { id: app.id, answers: {}, documents: { cv: documentId } })).notes).toBeUndefined();
     expect((await t.mutation(internal.apply.applicant.startFill, { id: app.id })).stage).toBe("filling");
@@ -1314,7 +1314,7 @@ describe("a ChatGPT plan", () => {
   });
 });
 
-describe("GitHub and projects", () => {
+describe("projects", () => {
   it("keeps how each project may be spoken of", async () => {
     const { t } = await setup();
     const project = { name: "Secretary", summary: "s" };
@@ -1322,17 +1322,5 @@ describe("GitHub and projects", () => {
     await t.mutation(internal.apply.projects.saveProject, { ...project, disclosure: "describe", described: "an agentic job application system" });
     await t.mutation(internal.apply.projects.saveProject, { ...project, summary: "s2", disclosure: "name" });
     expect(await t.query(internal.apply.projects.projects, {})).toEqual([{ name: "Secretary", repo: null, summary: "s2", disclosure: "name", described: "an agentic job application system" }]);
-  });
-
-  it("reads the applicant's repositories with their token", async () => {
-    const { t } = await setup(), asked: string[] = [];
-    await expect(t.action(internal.apply.projects.repositories, {})).rejects.toThrow(/GITHUB_READ_TOKEN/);
-    vi.stubEnv("GITHUB_READ_TOKEN", "read-only");
-    vi.stubGlobal("fetch", async (url: string, o: { headers: { authorization: string } }) => { asked.push(o.headers.authorization);
-      return Response.json([{ full_name: "ada/engine", private: true, description: null, language: "TypeScript", pushed_at: "2026-12-01T00:00:00Z", stargazers_count: 0, html_url: "u" }]); });
-    try {
-      expect(await t.action(internal.apply.projects.repositories, {})).toMatchObject({ repositories: [{ repo: "ada/engine", private: true }] });
-      expect(asked).toEqual(["Bearer read-only"]);
-    } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); }
   });
 });

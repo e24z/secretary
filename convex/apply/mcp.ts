@@ -26,6 +26,8 @@ Asking: one or two things at a time, what several forms need first. Draft what y
 
 CVs: ask once whether they want one written for each role or their own used as it is, and save_settings. If written, make_document for each application, from what the profile holds, in the listing's words where they are true of the applicant; give them its link, and save it to the form once they approve it. To get a file from them, give them a document_upload_link.
 
+Projects: before the first CV you write, look at list_projects. If what they have made is missing, read their GitHub yourself, once they say you may: with the gh CLI, a browser, or a GitHub connection of your own. Private repositories show only if you are signed in as them, or with access they gave you; if you can't be, say so and ask about that work instead. Only read there: change nothing. Keep each one worth telling with save_project, and ask how it may be spoken of before you use it, private ones above all.
+
 Use only facts the applicant has given or approved. Never invent or inflate. Speak of a project only as its disclosure in list_projects allows, and ask when you don't know.`;
 
 /** What to give an agent. Nothing in it is secret. */

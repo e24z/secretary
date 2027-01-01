@@ -27,6 +27,14 @@ Everyone runs their own copy, so ask whether they have one, unless you can see i
 3. **Check it** with `get_profile`, which changes nothing. Then follow the instructions the server gives you: they say how an application goes.
 4. **Hearing back.** Reading or filling a form takes a few minutes. If you support MCP Events, subscribe to `application.updated`. If not, look with
    `list_applications` every couple of minutes while something is under way, and not otherwise. A filled form stays open for about ten minutes, so tell them at once.
+5. **Their GitHub**, if they want CVs written for them. Secretary doesn't read it: you do, and save what matters with `save_project`. What has to be true is that you can read the
+   repositories they want to draw on, private ones included, and that they said yes to it.
+   - With the GitHub CLI: `gh auth status` says whether it is signed in as them. If not, run `gh auth login --web`, and they enter its code on any device. That sign-in can change their
+     repositories too, so tell them, and only read. To allow less, they can make a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for chosen repositories, with Contents: read,
+     and give it to `gh` in their own terminal, never in the chat.
+   - Without it: a browser where they are signed in to GitHub, or your own GitHub connection, if you have one. Signed out, you see only what is public.
+
+   The GitHub App from the setup doesn't do for this: it reaches their copy of Secretary and nothing else.
 
 If applications stay at `observing`, their copy may not be switched on yet: that is step 5 of the setup below.
 
@@ -92,6 +100,7 @@ that one. Never make a second, and never replace an `MCP_KEY` that is set. Ask t
    - If you see the address your sign-in wants to open, don't open it: `npm run connect -- '<that address>'` puts the question on the page they have open.
 
    If the page asks for a code, they are in another browser: `npm run connect` prints one to give them. If their agent is not you, see "Connecting to someone's Secretary".
+   Then see whether you can read their GitHub, if they want CVs written for them: step 5 of "Connecting to someone's Secretary".
 4. **Commit** any changes, once you have read the diff, and push them to `main`. No keys, and not `.env.local`.
 5. **The image** is what switches Secretary on: nothing starts until its name is set. It is built on Modal from the commit you are on, so do step 4 first. It takes several minutes. Steps 4 and 5 need nothing
    from them, only Modal and GitHub done, so you can do both while they finish the page. It prints the name to set.
@@ -209,7 +218,6 @@ Set with `npx convex env set`.
 
 | Setting | What it does |
 |---|---|
-| `GITHUB_READ_TOKEN` | Lets their agent read their own projects on GitHub, for CVs: a fine-grained token with Contents and Metadata, read only |
 | `PUBLIC_URL` | A domain of their own that passes `/review`, `/review/ping` and `/upload` on to the deployment |
 | `TESTDATA_MODEL` | The model that invents test applicants |
 | `RESEARCH` | `off` keeps the research agent off, though its app is there |
