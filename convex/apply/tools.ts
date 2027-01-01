@@ -45,7 +45,7 @@ export const tools: Record<string, Tool> = {
   get_questions: look("The form's questions: key, label, kind, required, options, and what reveals conditional ones. Null while observing.", { id: app },
     (ctx, { id }) => ctx.runQuery(internal.apply.applicant.questions, { id: id as Id<"applications"> })),
   get_profile: look("The applicant's profile (facts that recur across forms) and settings: tailor (true: a CV written for each role, and getting to know them for it; " +
-    "false: their own CV as it is; null: not asked yet), agents (how many research agents may work at once; null: 3), keep (on a ChatGPT plan, the percent of it left at which fixing stops; null: 20), github (whether you can read their GitHub).", {},
+    "false: their own CV as it is; null: not asked yet), agents (how many research agents may work at once; null: 3), keep (on a ChatGPT plan, the percent of it left at which fixing stops; null: 20).", {},
     async (ctx) => ({ profile: await ctx.runQuery(internal.apply.applicant.profile, {}), settings: await ctx.runQuery(internal.apply.applicant.settings, {}) })),
   save_settings: change("Save how the applicant wants Secretary to work. tailor: true to write a CV for each role, false to use their own as it is. agents: how many research agents " +
     "may work at once on forms Secretary cannot read or fill; 0 starts no more, and those already working finish. " +
@@ -62,9 +62,6 @@ export const tools: Record<string, Tool> = {
   document_source: look("The Markdown, style and CSS of a document Secretary made, to revise it with make_document.", { id: z.string() },
     (ctx, { id }) => ctx.runQuery(internal.apply.applicant.documentSource, { id: id as Id<"documents"> })),
   list_documents: look("The applicant's documents, and a link to each that has been uploaded or made.", {}, (ctx) => ctx.runQuery(internal.apply.applicant.documents, {})),
-  github_repositories: look("The repositories on GitHub that Secretary may read, private ones included.", {}, (ctx) => ctx.runAction(internal.apply.projects.repositories, {})),
-  github_read: look("Read one of those repositories: without path, its README, languages, top-level files and recent commits; with path, that file or folder.",
-    { repo: z.string().describe("owner/name"), path: z.string().optional() }, (ctx, input) => ctx.runAction(internal.apply.projects.read, input)),
   save_project: change("Save something the applicant made, by name: what it is (summary, with what they did and its results), and how it may be spoken of to employers. " +
     "disclosure: \"name\" (by name), \"describe\" (without its name or anything that identifies it; give `described`, the words to use), or \"omit\" (never).",
     { name: z.string(), summary: z.string(), disclosure: z.enum(["name", "describe", "omit"]), repo: z.string().optional(), described: z.string().optional() }, internal.apply.projects.saveProject, "Saved."),
