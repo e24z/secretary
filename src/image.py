@@ -7,6 +7,7 @@ Python because Modal's TypeScript library cannot copy files into an image. Modal
 import sys
 from pathlib import Path
 
+import modal_proxy  # noqa: F401  first: it has Modal use this machine's proxy, if there is one
 import modal
 
 root, name = Path(__file__).parent.parent, sys.argv[1]
