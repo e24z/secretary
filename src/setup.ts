@@ -96,7 +96,7 @@ export function modalLink(printed: string) {
   return url ? { url, ...(code ? { code } : {}) } : null;
 }
 /** Get a token for their account, by Modal's own program, which would keep it on this machine: it is given a file that is then deleted. Null if they didn't approve. */
-export const modalToken = (show: (d: { url: string; code?: string }) => void, command = ["uvx", "--from", "modal==1.5.0", "modal"]) => new Promise<{ id: string; secret: string } | null>((ok) => {
+export const modalToken = (show: (d: { url: string; code?: string }) => void, command = ["uv", "run", "--script", join(root, "src/modal_proxy.py")]) => new Promise<{ id: string; secret: string } | null>((ok) => {
   const dir = mkdtempSync(join(tmpdir(), "modal-")), file = join(dir, "modal.toml");
   const own = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("MODAL_TOKEN_")));
   const modal = spawn(command[0], [...command.slice(1), "token", "new"], { stdio: ["ignore", "pipe", "pipe"], // COLUMNS: it breaks lines, the address too; BROWSER: none on this machine
