@@ -75,11 +75,12 @@ function github(r: Setup) {
 }
 
 function modal(r: Setup) {
-  const said = r.notes.MODAL ? JSON.parse(r.notes.MODAL) as { url: string; code?: string } : null;
-  if (said) return `<p>${out(said.url, "Connect Modal", true)}</p>${said.code ? `<p>If it asks for a code:</p><p class=code>${esc(said.code)}</p>` : ""}
+  const said = r.notes.MODAL ? JSON.parse(r.notes.MODAL) as { url?: string; code?: string } : null;
+  if (said?.url) return `<p>${out(said.url, "Connect Modal", true)}</p>${said.code ? `<p>If it asks for a code:</p><p class=code>${esc(said.code)}</p>` : ""}
     <p><small>Approve it there. It is for your own copy of Secretary. If the page then says it can't reach your computer, that is fine. This page moves on by itself.</small></p>`;
   if (r.has.includes("MODAL")) return "<p>Getting a link. This can take a minute.</p>";
-  return `<p>Runs the browsers that read and fill forms. Modal gives you $30 of use free every month. With the limit below, Secretary stays inside that and costs you nothing here.</p>
+  const failed = said ? "<p class=no>Your agent's machine could not get a link from Modal. Tell your agent, which can see why. Then press the button again.</p>" : "";
+  return `${failed}<p>Runs the browsers that read and fill forms. Modal gives you $30 of use free every month. With the limit below, Secretary stays inside that and costs you nothing here.</p>
     <p>1. ${out("https://modal.com/signup", "Open Modal", true)}<br><small>Sign in with GitHub. It needs a card on file, even though it's free. If it wants an actual payment to sign up, stop and ask your agent.</small></p>
     <p>2. ${out("https://modal.com/settings/usage", "Set the limit", true)}<br><small>Set the <b>Workspace budget</b> to <b>$30</b>. Without it, Modal charges your card for anything past the free $30. With it, Secretary stops until next month instead.</small></p>
     <form method=post action="/connect"><p>3. <button name=do value=modal>My limit is $30</button></p></form>`;

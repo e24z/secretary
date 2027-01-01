@@ -164,14 +164,15 @@ async function main() {
       } else if (what === "MODAL") {
         if (approving) continue;
         approving = true;
-        void modalToken((d) => { run("shared/setup:say", { what, note: JSON.stringify(d) }); note("They have a link to approve in Modal."); }).then((token) => {
-          if (!token) throw new Error("the link ended, or was refused. They can get another on the page.");
+        let linked = false;
+        void modalToken((d) => { linked = true; run("shared/setup:say", { what, note: JSON.stringify(d) }); note("They have a link to approve in Modal."); }).then((token) => {
+          if (!token) throw new Error(linked ? "the link ended, or was refused. They can get another on the page." : "no link came. Why is above. The page says so too, and has the button again.");
           const names = convex(["env", "list", "--names-only"]).split(/\s+/), moves = !names.includes("BOXES") || get("BOXES") !== "modal";
           // An image is where it was built, so one on E2B is of no use now. Nothing starts until there is one on Modal.
           if (moves && names.includes("SECRETARY_IMAGE")) convex(["env", "remove", "SECRETARY_IMAGE"]);
           set("MODAL_TOKEN_ID", token.id); set("MODAL_TOKEN_SECRET", token.secret); set("BOXES", "modal");
           done();
-        }).catch((e) => { note(`MODAL: ${e.message}`); run("shared/setup:say", { what, again: true }); }).finally(() => { approving = false; });
+        }).catch((e) => { note(`MODAL: ${e.message}`); run("shared/setup:say", { what, again: true, ...(linked ? {} : { note: JSON.stringify({ failed: true }) }) }); }).finally(() => { approving = false; });
       } else { set(what, value); if (what === "E2B_API_KEY") set("BOXES", "e2b"); done(); }
     } catch (e) { // tried again, but for a sign-in, which they start
       note(`${what}: ${(e as Error).message}`);

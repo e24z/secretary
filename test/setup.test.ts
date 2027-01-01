@@ -107,6 +107,10 @@ describe("the page", () => {
     expect((await visit("/connect")).html).toMatch(/href="https:\/\/modal\.com\/token-flow\/tf-1"[\s\S]*ABCD-1234/);
     await t.mutation(internal.shared.setup.say, { what: "MODAL", again: true });
     expect((await visit("/connect")).html).toContain("My limit is $30");
+    await t.mutation(internal.shared.setup.say, { what: "MODAL", again: true, note: JSON.stringify({ failed: true }) }); // no link came
+    expect((await visit("/connect")).html).toMatch(/could not get a link from Modal[\s\S]*My limit is \$30/);
+    await visit("/connect", { do: "modal" });
+    expect((await visit("/connect")).html).toContain("Getting a link");
     await moved("MODAL");
     expect((await visit("/connect")).html).toMatch(/class=done>Modal<svg/);
   });
